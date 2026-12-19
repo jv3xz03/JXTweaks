@@ -72,24 +72,26 @@ static int planCpuFloor(const Ctx *c, const Profile *pr, unsigned mask, int prob
     if (fsReadNum(path, &cmin) || fsReadNum(pmax, &cmax)) { setWhy(why, wn, "policy%d limits unreadable", p->id); continue; }
     double targetPct = pr->cpuFloorPct;
     if (targetPct >= 100) targetPct = 95;
-    int wroteFloor = 0;
     if (pickFreq(p->freqs, p->nFreq, targetPct / 100.0 * (double)p->maxKhz,
                  pr->cpuCapPct / 100.0 * (double)p->maxKhz, (long long)cmin, (long long)cmax, probe, &f)) {
       setWhy(why, wn, "policy%d floor already at or above target", p->id);
     } else {
       n = addWr(o, n, max, path, "%.0f", (double)f);
-      wroteFloor = 1;
     }
-    if (probe || wroteFloor || cmax < (double)p->maxKhz) {
-      if (fsExists(govPath) && writable(govPath)) {
-        n = addWrStr(o, n, max, govPath, "performance");
-        logSuccess("CPU policy%d governor set to performance: %s", p->id, govPath);
-      } else {
-        logError("CPU policy%d governor not writable: %s", p->id, govPath);
-      }
-      if (cmax < (double)p->maxKhz) {
-        n = addWr(o, n, max, pmax, "%.0f", (double)p->maxKhz);
-      }
+    int forceMax = (!strcmp(pr->name, "performance") || probe);
+    if (fsExists(govPath) && writable(govPath)) {
+      n = addWrStr(o, n, max, govPath, "performance");
+      logSuccess("CPU policy%d governor set to performance: %s", p->id, govPath);
+    } else {
+      logError("CPU policy%d governor not writable: %s", p->id, govPath);
+    }
+    if (forceMax || cmax < (double)p->maxKhz) {
+      n = addWr(o, n, max, pmax, "%.0f", (double)p->maxKhz);
+      logSuccess("CPU policy%d max_freq set to max: %s", p->id, pmax);
+    }
+    if (forceMax || cmin < (double)p->maxKhz) {
+      n = addWr(o, n, max, path, "%.0f", (double)p->maxKhz);
+      logSuccess("CPU policy%d min_freq locked to max: %s", p->id, path);
     }
   }
   if (!n) setWhy(why, wn, "no cpufreq policy usable");
@@ -143,29 +145,38 @@ static int planGpuFloor(const Ctx *c, const Profile *pr, int probe, Wr *o, int m
   char pmax[pathLen + 32];
   snprintf(pmax, sizeof pmax, "%s/max_freq", g->dir);
   if (fsReadNum(path, &cmin) || fsReadNum(pmax, &cmax)) { setWhy(why, wn, "GPU limits unreadable"); return 0; }
+  
   double targetPct = pr->gpuFloorPct;
   if (targetPct >= 100) targetPct = 95;
-  int wroteFloor = 0;
+  
   if (pickFreq(g->freqs, g->nFreq, targetPct / 100.0 * (double)g->maxHz, pr->gpuCapPct / 100.0 * (double)g->maxHz,
                (long long)cmin, (long long)cmax, probe, &f)) {
     setWhy(why, wn, "GPU floor already at or above target");
   } else {
     n = addWr(o, n, max, path, "%.0f", (double)f);
-    wroteFloor = 1;
   }
-  if (probe || wroteFloor || cmax < (double)g->maxHz) {
-    char govPath[pathLen + 32];
-    snprintf(govPath, sizeof govPath, "%s/governor", g->dir);
-    if (fsExists(govPath) && writable(govPath)) {
-      n = addWrStr(o, n, max, govPath, "performance");
-      logSuccess("GPU governor set to performance: %s", govPath);
-    } else {
-      logError("GPU governor not writable: %s", govPath);
-    }
-    if (cmax < (double)g->maxHz) {
-      n = addWr(o, n, max, pmax, "%.0f", (double)g->maxHz);
-    }
+  
+  char govPath[pathLen + 32];
+  snprintf(govPath, sizeof govPath, "%s/governor", g->dir);
+  int forceMax = (!strcmp(pr->name, "performance") || probe);
+  
+  if (fsExists(govPath) && writable(govPath)) {
+    n = addWrStr(o, n, max, govPath, "performance");
+    logSuccess("GPU governor set to performance: %s", govPath);
+  } else {
+    logError("GPU governor not writable: %s", govPath);
   }
+  
+  if (forceMax || cmax < (double)g->maxHz) {
+    n = addWr(o, n, max, pmax, "%.0f", (double)g->maxHz);
+    logSuccess("GPU max_freq set to max: %s", pmax);
+  }
+  
+  if (forceMax || cmin < (double)g->maxHz) {
+    n = addWr(o, n, max, path, "%.0f", (double)g->maxHz);
+    logSuccess("GPU min_freq locked to max: %s", path);
+  }
+  
   return n;
 }
 
@@ -186,23 +197,22 @@ static int planReclaim(const Ctx *c, const Profile *pr, int probe, Wr *o, int ma
   if (memInfoRead(&m) && m.totalKb > 0) {
     long long target;
     if (m.totalKb <= 4608LL * 1024) {
-      target = m.totalKb / 48;
-      if (target < 24576) target = 24576;
-      if (target > 98304) target = 98304;
+      target = m.totalKb / 32;
+      if (target < 49152) target = 49152;
+      if (target > 196608) target = 196608;
     } else if (m.totalKb <= 8192LL * 1024) {
-      target = m.totalKb / 96;
-      if (target < 16384) target = 16384;
-      if (target > 49152) target = 49152;
+      target = m.totalKb / 64;
+      if (target < 32768) target = 32768;
+      if (target > 98304) target = 98304;
     } else {
-      target = m.totalKb / 192;
-      if (target < 12288) target = 12288;
-      if (target > 32768) target = 32768;
+      target = m.totalKb / 128;
+      if (target < 24576) target = 24576;
+      if (target > 65536) target = 65536;
     }
     n += planVm("/proc/sys/vm/min_free_kbytes", (double)target, 1, probe, o + n, max - n, skip, sizeof skip);
-    if (m.totalKb <= 4608LL * 1024) {
-      n += planVm("/proc/sys/vm/extra_free_kbytes", (double)(target / 4), 1, probe, o + n, max - n, skip, sizeof skip);
-      n += planVm("/proc/sys/vm/page-cluster", 0.0, 0, probe, o + n, max - n, skip, sizeof skip);
-    }
+    n += planVm("/proc/sys/vm/extra_free_kbytes", (double)(target / 2), 1, probe, o + n, max - n, skip, sizeof skip);
+    n += planVm("/proc/sys/vm/page-cluster", 0.0, 0, probe, o + n, max - n, skip, sizeof skip);
+    n += planVm("/proc/sys/vm/compact_memory", 1.0, 1, probe, o + n, max - n, skip, sizeof skip);
   }
   if (!n) setWhy(why, wn, "%s", skip[0] ? skip : "memory reclaim already at target");
   return n;
@@ -214,13 +224,15 @@ static int planSwap(const Ctx *c, const Profile *pr, int probe, Wr *o, int max, 
   (void)c;
   if (!memInfoRead(&m) || m.swapTotalKb <= 0) { setWhy(why, wn, "no swap or zram configured"); return 0; }
   if (m.totalKb > 0) {
-    if (m.totalKb <= 3072LL * 1024 && target > 100) target = 100;
-    else if (m.totalKb <= 4608LL * 1024 && target > 80) target = 80;
-    else if (m.totalKb <= 6144LL * 1024 && target > 60) target = 60;
+    if (m.totalKb <= 3072LL * 1024 && target > 150) target = 150;
+    else if (m.totalKb <= 4608LL * 1024 && target > 120) target = 120;
+    else if (m.totalKb <= 6144LL * 1024 && target > 80) target = 80;
   }
   int n = planVm("/proc/sys/vm/swappiness", target, 0, probe, o, max, why, wn);
   if (m.totalKb <= 4608LL * 1024) {
-    n += planVm("/proc/sys/vm/vfs_cache_pressure", 150.0, 1, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/vfs_cache_pressure", 200.0, 1, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/dirty_background_ratio", 5.0, 0, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/dirty_ratio", 10.0, 0, probe, o + n, max - n, why, wn);
   }
   return n;
 }

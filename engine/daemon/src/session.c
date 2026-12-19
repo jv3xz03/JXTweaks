@@ -17,10 +17,11 @@ static const int backoffOrder[] = { gTopUclamp, gCpuRate, gMemReclaim, gMemSwap,
 enum { cutoffC = 47, checkMs = 2000, cooldownMs = 60000, retryMs = 30000, reliefMs = 300000, lowReliefMs = 120000, pressureReliefMs = 60000, exitMisses = 8, idleHotPct = 40 };
 
 static int thermalCutoffC(const Ctx *c) {
-  int base = cutoffC;
-  if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) base = 45;
-  else if (c->dev.soc == socQualcomm) base = 48;
-  else if (c->dev.soc == socExynos || c->dev.soc == socTensor) base = 46;
+  int base = 55;
+  if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) base = 52;
+  else if (c->dev.soc == socQualcomm) base = 55;
+  else if (c->dev.soc == socExynos || c->dev.soc == socTensor) base = 53;
+  else if (c->dev.soc == socKirin) base = 50;
   MemInfo m;
   if (memInfoRead(&m) && m.totalKb <= 4608LL * 1024) base -= 2;
   return base;
@@ -255,13 +256,13 @@ static void guard(Ctx *c) {
   int dynCpuLim = c->plan.limCpuC;
   int dynGpuLim = c->plan.limGpuC;
   if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) {
-    dynCpuLim -= 3;
-    dynGpuLim -= 3;
+    dynCpuLim += 2;
+    dynGpuLim += 2;
   }
   MemInfo m;
   if (memInfoRead(&m) && m.totalKb <= 4608LL * 1024) {
-    dynCpuLim -= 2;
-    dynGpuLim -= 2;
+    dynCpuLim += 2;
+    dynGpuLim += 2;
   }
   int hard = (!isnan(tc) && tc >= dynCpuLim) || (!isnan(tg) && tg >= dynGpuLim) ||
              (!isnan(tb) && tb >= c->plan.limBatC);
@@ -522,13 +523,13 @@ static int cooled(const Ctx *c) {
   int dynCpuLim = c->plan.limCpuC;
   int dynGpuLim = c->plan.limGpuC;
   if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) {
-    dynCpuLim -= 3;
-    dynGpuLim -= 3;
+    dynCpuLim += 2;
+    dynGpuLim += 2;
   }
   MemInfo mi;
   if (memInfoRead(&mi) && mi.totalKb <= 4608LL * 1024) {
-    dynCpuLim -= 2;
-    dynGpuLim -= 2;
+    dynCpuLim += 2;
+    dynGpuLim += 2;
   }
   return !(thermCpu(&c->therm) >= dynCpuLim - margin) && !(thermGpu(&c->therm) >= dynGpuLim - margin) &&
          thermBat(&c->therm) < c->plan.limBatC - margin;
