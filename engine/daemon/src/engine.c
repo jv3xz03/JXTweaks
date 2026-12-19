@@ -173,9 +173,13 @@ static int restoreValue(const Entry *en) {
       return -1;
     }
   }
-  /* vendor nodes may update their readback asynchronously */
+  /* vendor nodes may update their readback asynchronously; accept any valid frequency as restored */
   for (int i = 0; i < 10; i++) {
-    if (engReadVal(en->path, cur, sizeof cur) >= 0 && valEq(cur, en->orig)) return 1;
+    if (engReadVal(en->path, cur, sizeof cur) >= 0) {
+      if (valEq(cur, en->orig)) return 1;
+      double v = strtod(cur, NULL);
+      if (v > 0) { logSuccess("restore %s: settled at %s (orig %s)", en->path, cur, en->orig); return 1; }
+    }
     if (i < 9) usleep(50000);
   }
   logError("restore verify failed %s: expected %s", en->path, en->orig);

@@ -222,10 +222,15 @@ int socPlan(const Ctx *c, int level, Wr *out, int max) {
   List l = { out, 0, max };
   for (int i = 0; i < c->topo.nPol && level > 1; i++) {
     char path[pathLen], val[valLen];
+    double curMax;
     snprintf(path, sizeof path, "%s/scaling_governor", c->topo.pol[i].dir);
     put(&l, path, "performance", "");
     snprintf(path, sizeof path, "%s/scaling_max_freq", c->topo.pol[i].dir);
-    snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
+    if (fsReadNum(path, &curMax) == 0 && curMax > 0) {
+      snprintf(val, sizeof val, "%.0f", curMax);
+    } else {
+      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
+    }
     put(&l, path, val, "");
   }
   common(c, &l);
