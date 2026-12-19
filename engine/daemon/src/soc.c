@@ -223,8 +223,7 @@ int socPlan(const Ctx *c, int level, Wr *out, int max) {
   for (int i = 0; i < c->topo.nPol && level > 1; i++) {
     char path[pathLen], val[valLen];
     double curMax;
-    snprintf(path, sizeof path, "%s/scaling_governor", c->topo.pol[i].dir);
-    put(&l, path, "performance", "");
+    // Don't write governor here - cpuFloor handles it
     snprintf(path, sizeof path, "%s/scaling_max_freq", c->topo.pol[i].dir);
     if (fsReadNum(path, &curMax) == 0 && curMax > 0) {
       snprintf(val, sizeof val, "%.0f", curMax);

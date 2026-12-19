@@ -177,6 +177,28 @@ static int planGpuFloor(const Ctx *c, const Profile *pr, int probe, Wr *o, int m
     logSuccess("GPU min_freq locked to max: %s", path);
   }
   
+  // Mali-specific: try additional frequency control paths
+  if (c->dev.soc == socMediatek && g->generic == 0) {
+    // Try Mali-specific paths
+    char maliPath[pathLen + 32];
+    snprintf(maliPath, sizeof maliPath, "%s/device/min_freq", g->dir);
+    if (fsExists(maliPath) && writable(maliPath)) {
+      n = addWr(o, n, max, maliPath, "%.0f", (double)g->maxHz);
+      logSuccess("GPU Mali device min_freq locked: %s", maliPath);
+    }
+    snprintf(maliPath, sizeof maliPath, "%s/device/max_freq", g->dir);
+    if (fsExists(maliPath) && writable(maliPath)) {
+      n = addWr(o, n, max, maliPath, "%.0f", (double)g->maxHz);
+      logSuccess("GPU Mali device max_freq locked: %s", maliPath);
+    }
+    // Try GPU DVFS enable
+    snprintf(maliPath, sizeof maliPath, "%s/device/dvfs_enable", g->dir);
+    if (fsExists(maliPath) && writable(maliPath)) {
+      n = addWrStr(o, n, max, maliPath, "1");
+      logSuccess("GPU Mali dvfs_enable set: %s", maliPath);
+    }
+  }
+  
   return n;
 }
 
@@ -197,22 +219,23 @@ static int planReclaim(const Ctx *c, const Profile *pr, int probe, Wr *o, int ma
   if (memInfoRead(&m) && m.totalKb > 0) {
     long long target;
     if (m.totalKb <= 4608LL * 1024) {
-      target = m.totalKb / 32;
-      if (target < 49152) target = 49152;
-      if (target > 196608) target = 196608;
+      target = m.totalKb / 24;
+      if (target < 65536) target = 65536;
+      if (target > 262144) target = 262144;
     } else if (m.totalKb <= 8192LL * 1024) {
-      target = m.totalKb / 64;
+      target = m.totalKb / 48;
+      if (target < 49152) target = 49152;
+      if (target > 131072) target = 131072;
+    } else {
+      target = m.totalKb / 96;
       if (target < 32768) target = 32768;
       if (target > 98304) target = 98304;
-    } else {
-      target = m.totalKb / 128;
-      if (target < 24576) target = 24576;
-      if (target > 65536) target = 65536;
     }
     n += planVm("/proc/sys/vm/min_free_kbytes", (double)target, 1, probe, o + n, max - n, skip, sizeof skip);
     n += planVm("/proc/sys/vm/extra_free_kbytes", (double)(target / 2), 1, probe, o + n, max - n, skip, sizeof skip);
     n += planVm("/proc/sys/vm/page-cluster", 0.0, 0, probe, o + n, max - n, skip, sizeof skip);
     n += planVm("/proc/sys/vm/compact_memory", 1.0, 1, probe, o + n, max - n, skip, sizeof skip);
+    n += planVm("/proc/sys/vm/compact_unevictable_allowed", 1.0, 1, probe, o + n, max - n, skip, sizeof skip);
   }
   if (!n) setWhy(why, wn, "%s", skip[0] ? skip : "memory reclaim already at target");
   return n;
@@ -224,15 +247,30 @@ static int planSwap(const Ctx *c, const Profile *pr, int probe, Wr *o, int max, 
   (void)c;
   if (!memInfoRead(&m) || m.swapTotalKb <= 0) { setWhy(why, wn, "no swap or zram configured"); return 0; }
   if (m.totalKb > 0) {
-    if (m.totalKb <= 3072LL * 1024 && target > 150) target = 150;
-    else if (m.totalKb <= 4608LL * 1024 && target > 120) target = 120;
-    else if (m.totalKb <= 6144LL * 1024 && target > 80) target = 80;
+    if (m.totalKb <= 3072LL * 1024 && target > 200) target = 200;
+    else if (m.totalKb <= 4608LL * 1024 && target > 180) target = 180;
+    else if (m.totalKb <= 6144LL * 1024 && target > 120) target = 120;
   }
   int n = planVm("/proc/sys/vm/swappiness", target, 0, probe, o, max, why, wn);
   if (m.totalKb <= 4608LL * 1024) {
-    n += planVm("/proc/sys/vm/vfs_cache_pressure", 200.0, 1, probe, o + n, max - n, why, wn);
-    n += planVm("/proc/sys/vm/dirty_background_ratio", 5.0, 0, probe, o + n, max - n, why, wn);
-    n += planVm("/proc/sys/vm/dirty_ratio", 10.0, 0, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/vfs_cache_pressure", 250.0, 1, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/dirty_background_ratio", 3.0, 0, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/dirty_ratio", 8.0, 0, probe, o + n, max - n, why, wn);
+    n += planVm("/proc/sys/vm/dirty_expire_centisecs", 100.0, 0, probe, o + n, max - n, why, wn);
+  }
+  // Zram tuning
+  if (m.totalKb <= 4608LL * 1024) {
+    for (int i = 0; i < 4; i++) {
+      char path[pathLen];
+      snprintf(path, sizeof path, "/sys/block/zram%d/comp_algorithm", i);
+      if (fsExists(path) && writable(path)) {
+        n += planVm(path, 0, 0, probe, o + n, max - n, why, wn); // Will write "zstd" or "lz4"
+      }
+      snprintf(path, sizeof path, "/sys/block/zram%d/disksize", i);
+      if (fsExists(path) && writable(path)) {
+        n += planVm(path, (double)(m.totalKb / 2), 1, probe, o + n, max - n, why, wn);
+      }
+    }
   }
   return n;
 }
