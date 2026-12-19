@@ -14,18 +14,7 @@ By Jv3xz0
 
 static const int backoffOrder[] = { gTopUclamp, gCpuRate, gMemReclaim, gMemSwap, gIoReadAhead, gIoSched };
 
-enum { cutoffC = 47, checkMs = 2000, cooldownMs = 60000, retryMs = 30000, reliefMs = 300000, lowReliefMs = 120000, pressureReliefMs = 60000, exitMisses = 8, idleHotPct = 40 };
-
-static int thermalCutoffC(const Ctx *c) {
-  int base = 60;
-  if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) base = 58;
-  else if (c->dev.soc == socQualcomm) base = 60;
-  else if (c->dev.soc == socExynos || c->dev.soc == socTensor) base = 58;
-  else if (c->dev.soc == socKirin) base = 55;
-  MemInfo m;
-  if (memInfoRead(&m) && m.totalKb <= 4608LL * 1024) base -= 2;
-  return base;
-}
+enum { cutoffC = 47, checkMs = 2000, cooldownMs = 60000, retryMs = 30000, reliefMs = 120000, lowReliefMs = 60000, pressureReliefMs = 30000, exitMisses = 8, idleHotPct = 40 };
 
 static const int pinGroups[] = { gSoc, gGpuFloor, gCpuFloor };
 
@@ -76,36 +65,34 @@ static void thermalOn(Ctx *c) {
   Session *s = &c->ses;
   double tb = thermBat(&c->therm);
   int found, n, failed = 0;
-  int dynCutoff = thermalCutoffC(c);
   if (s->cutoff || s->lockout || engGroupActive(&c->eng, gThermal)) return;
-  if (isnan(tb) || tb >= dynCutoff) {
+  if (isnan(tb) || tb >= cutoffC) {
     s->cutoff = 1;
-    logError(isnan(tb) ? "Cutoff: battery temperature unreadable, thermal limits left stock"
-                       : "Cutoff: battery too hot, thermal limits left stock");
+    logError(isnan(tb) ? "Cutoff: battery temperature unreadable, thermal throttling left stock"
+                       : "Cutoff: battery too hot, thermal throttling left stock");
     return;
   }
   found = socThermal(c, w, maxWrites);
   n = applyEach(c, gThermal, w, found, &failed);
   if (n) {
-    logSuccess("thermal limits raised for %s (%d controls)", s->pkg, n);
+    logSuccess("thermal throttling disabled for %s (%d controls)", s->pkg, n);
     for (int i = 0; i < c->eng.n; i++)
       if (c->eng.e[i].active && c->eng.e[i].group == gThermal)
         logSuccess("thermal control: %s = %s", c->eng.e[i].path, c->eng.e[i].applied);
-  } else if (failed) logError("Thermal Limits: %d controls rejected the write, stock thermal kept", failed);
-  else if (found) logSuccess("Thermal Limits: %d controls already at target, nothing changed", found);
-  else logError("Thermal Limits: no supported control, stock thermal kept");
+  } else if (failed) logError("Disable Thermal Throttling: %d controls rejected the write, stock thermal kept", failed);
+  else if (found) logSuccess("Disable Thermal Throttling: %d controls already at target, nothing changed", found);
+  else logError("Disable Thermal Throttling: no supported control, stock thermal kept");
 }
 
 static void cutoffCheck(Ctx *c) {
   Session *s = &c->ses;
   double tb;
-  int dynCutoff = thermalCutoffC(c);
   if (!s->cfg.thermal || s->cutoff) return;
   tb = thermBat(&c->therm);
-  if (!isnan(tb) && tb < dynCutoff) return;
+  if (!isnan(tb) && tb < cutoffC) return;
   engRevertGroup(&c->eng, gThermal);
   s->cutoff = 1;
-  logSuccess("Cutoff: battery %.1f C, stock thermal limits restored", tb);
+  logSuccess("Cutoff: battery %.1f C, stock thermal throttling restored", tb);
 }
 
 static void thermalHold(Ctx *c) {
@@ -134,9 +121,8 @@ static void sesStart(Ctx *c, const FgApp *app, int64_t now) {
   snprintf(s->pkg, sizeof s->pkg, "%s", app->pkg);
   snprintf(c->eng.game, sizeof c->eng.game, "%s", app->pkg);
   frameSessionReset();
+  if (!c->hasSf) c->hasSf = frameProbe();
   timelineStart(s->pkg, nowMs());
-  framePaceInit(app->pkg);
-  framePaceSetTargetFps(c->plan.th.targetFps);
   logSuccess("game detected: %s (pid %d, profile %s)", app->pkg, app->pid, g->profile);
   if (g->dnd) dndApply(&c->eng);
   if (g->thermal) thermalOn(c);
@@ -184,7 +170,6 @@ void sesStop(Ctx *c, const char *why) {
   blind = engBlindCount(&c->eng);
   left = engRevertAll(&c->eng);
   frameSessionEnd();
-  framePaceEnd();
   if (left) logError("restore incomplete after %s: %d entries remain, retrying while idle", s->pkg, left);
   else if (blind) logSuccess("game exit (%s): readable controls restored, %d write-only controls released without readback", why, blind);
   else logSuccess("game exit (%s): all changes restored", why);
@@ -253,22 +238,11 @@ static void guard(Ctx *c) {
   Session *s = &c->ses;
   double tc = thermCpu(&c->therm), tg = thermGpu(&c->therm), tb = thermBat(&c->therm);
   if (s->cfg.thermal && !s->cutoff) return;
-  int dynCpuLim = c->plan.limCpuC;
-  int dynGpuLim = c->plan.limGpuC;
-  if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) {
-    dynCpuLim += 5;
-    dynGpuLim += 5;
-  }
-  MemInfo m;
-  if (memInfoRead(&m) && m.totalKb <= 4608LL * 1024) {
-    dynCpuLim += 3;
-    dynGpuLim += 3;
-  }
-  int hard = (!isnan(tc) && tc >= dynCpuLim) || (!isnan(tg) && tg >= dynGpuLim) ||
+  int hard = (!isnan(tc) && tc >= c->plan.limCpuC) || (!isnan(tg) && tg >= c->plan.limGpuC) ||
              (!isnan(tb) && tb >= c->plan.limBatC);
   int soft = (!s->lockout || pinned(c)) &&
-             ((!isnan(tc) && tc >= dynCpuLim - c->plan.softMarginC) ||
-              (!isnan(tg) && tg >= dynGpuLim - c->plan.softMarginC) ||
+             ((!isnan(tc) && tc >= c->plan.limCpuC - c->plan.softMarginC) ||
+              (!isnan(tg) && tg >= c->plan.limGpuC - c->plan.softMarginC) ||
               (!isnan(tb) && tb >= c->plan.limBatC - c->plan.softMarginC));
   if (!engActiveCount(&c->eng) && s->ph != phTrial && s->ph != phBaseline) return;
   if (hard) {
@@ -304,6 +278,10 @@ static int applyDirect(Ctx *c) {
     int g = groups[i], n;
     if (!c->plan.enabled[g] || !c->supported[g]) continue;
     if (g == gCpuRate && !strcmp(name, "performance")) continue;
+    if (g == gMemSwap) {
+      logSuccess("memSwap left stock: swappiness changes only run as a measured trial (adaptive=1)");
+      continue;
+    }
     why[0] = 0;
     n = g == gSoc ? (level ? socPlan(c, level, w, maxWrites) : 0)
                   : twPlan(c, g, pr, ~0u, w, maxWrites, why, sizeof why);
@@ -519,20 +497,9 @@ static void trial(Ctx *c, int64_t now) {
 }
 
 static int cooled(const Ctx *c) {
-  double margin = c->plan.softMarginC + 1;
-  int dynCpuLim = c->plan.limCpuC;
-  int dynGpuLim = c->plan.limGpuC;
-  if (c->dev.soc == socMediatek || c->dev.soc == socUnisoc) {
-    dynCpuLim += 5;
-    dynGpuLim += 5;
-  }
-  MemInfo mi;
-  if (memInfoRead(&mi) && mi.totalKb <= 4608LL * 1024) {
-    dynCpuLim += 3;
-    dynGpuLim += 3;
-  }
-  return !(thermCpu(&c->therm) >= dynCpuLim - margin) && !(thermGpu(&c->therm) >= dynGpuLim - margin) &&
-         thermBat(&c->therm) < c->plan.limBatC - margin;
+  double m = c->plan.softMarginC + 1;
+  return !(thermCpu(&c->therm) >= c->plan.limCpuC - m) && !(thermGpu(&c->therm) >= c->plan.limGpuC - m) &&
+         thermBat(&c->therm) < c->plan.limBatC - m;
 }
 
 static void resume(Ctx *c, int64_t now) {
@@ -566,21 +533,9 @@ static void step(Ctx *c, int64_t now) {
       {
         int mp = memLevel(), iop = ioPressure();
         int wait = (mp >= 2 || iop >= 2) ? pressureReliefMs : (memLowRam() ? lowReliefMs : reliefMs);
-        if (c->hasPsi && (mp >= 2 || iop >= 2)) wait = pressureReliefMs;
         if (now - s->cleanAt >= wait) {
-          int inTuning = (s->ph == phBaseline || s->ph == phTrial || s->ph == phMeasure);
-          int inGameplay = s->ph == phSteady;
-          int heavyLoad = (!isnan(s->last.gpuUtil) && s->last.gpuUtil > 70) || (!isnan(s->last.cluUtil[0]) && s->last.cluUtil[0] > 70);
-          MemInfo mi;
-          int criticalMem = 0;
-          if (memInfoRead(&mi) && mi.totalKb > 0) {
-            criticalMem = (mi.availKb * 100 / mi.totalKb) < 5;
-          }
-          int criticalPsi = (!isnan(s->last.memPsiFull) && s->last.memPsiFull > 10.0);
-          if (!inTuning && !inGameplay && !heavyLoad && !criticalMem && !criticalPsi) {
-            if (mp >= 1 && appsRelieve(c)) s->cleanAt = now;
-            else if (iop >= 2 && appsRelieveIo(c)) s->cleanAt = now;
-          }
+          if (mp >= 1 && appsRelieve(c)) s->cleanAt = now;
+          else if (iop >= 2 && appsRelieveIo(c)) s->cleanAt = now;
         }
       }
     }
@@ -598,9 +553,6 @@ static void step(Ctx *c, int64_t now) {
       s->ph = phMeasure;
       s->measures = 0;
     }
-  }
-  if (s->ph == phSteady && framePaceActive()) {
-    framePaceTick(now);
   }
   switch (s->ph) {
     case phWarmup:
@@ -651,6 +603,6 @@ int sesTick(Ctx *c, int64_t now) {
     }
   }
   if (s->active) step(c, now);
-  int baseInterval = s->active && (s->winOpen || s->ph == phTrial || s->ph == phBaseline || s->ph == phMeasure) ? c->plan.sampleMs : (s->active ? 1000 : c->plan.idleMs);
-  return c->sampler.adaptive ? c->sampler.sampleMs : baseInterval;
+  if (s->active && (s->winOpen || s->ph == phTrial || s->ph == phBaseline || s->ph == phMeasure)) return c->plan.sampleMs;
+  return s->active ? 1000 : c->plan.idleMs;
 }

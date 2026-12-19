@@ -18,7 +18,9 @@ By Jv3xz0
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
@@ -441,7 +443,7 @@ static void execResolved(char *const argv[]) {
   execvp(argv[0], argv);
 }
 
-int shRun(char *const argv[], int timeoutMs, char *out, size_t n) {
+static int runCmd(char *const argv[], int timeoutMs, char *out, size_t n, int low) {
   int pf[2], st = 0, timedOut = 0;
   size_t got = 0;
   pid_t pid;
@@ -451,6 +453,10 @@ int shRun(char *const argv[], int timeoutMs, char *out, size_t n) {
   if (pid < 0) { close(pf[0]); close(pf[1]); return -1; }
   if (pid == 0) {
     int dn = open("/dev/null", O_RDWR);
+    if (low) {
+      setpriority(PRIO_PROCESS, 0, 10);
+      syscall(SYS_ioprio_set, 1, 0, (2 << 13) | 7);
+    }
     dup2(dn, 0);
     dup2(pf[1], 1);
     dup2(dn, 2);
@@ -486,6 +492,20 @@ int shRun(char *const argv[], int timeoutMs, char *out, size_t n) {
   if (timedOut) return -1;
   return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
+
+const char *cpusetDir(void) {
+  static const char *const roots[] = { "/dev/cpuset", "/sys/fs/cgroup/cpuset", "/sys/fs/cgroup", NULL };
+  char p[pathLen];
+  for (int i = 0; roots[i]; i++) {
+    snprintf(p, sizeof p, "%s/background", roots[i]);
+    if (fsExists(p)) return roots[i];
+  }
+  return roots[0];
+}
+
+int shRun(char *const argv[], int timeoutMs, char *out, size_t n) { return runCmd(argv, timeoutMs, out, n, 0); }
+
+int shRunLow(char *const argv[], int timeoutMs, char *out, size_t n) { return runCmd(argv, timeoutMs, out, n, 1); }
 
 int propGet(const char *key, char *out, size_t n) {
   out[0] = 0;

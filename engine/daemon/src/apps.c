@@ -13,23 +13,14 @@ By Jv3xz0
 #include <sys/syscall.h>
 #include <unistd.h>
 
-enum { maxMoved = 32, maxSkipped = 128, maxClose = 8, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
-enum { moderateSomePct = 20, highSomePct = 40, reliefFullPct = 10, criticalFullPct = 20, cachedAdjMin = 200, appUidMin = 10000 };
+enum { maxMoved = 32, maxSkipped = 128, maxClose = 48, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
+enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12 };
 static char closed[maxClosed][pkgLen];
 static int closes[maxClosed], nClosed;
 static int moved[maxMoved], nMoved, skipped[maxSkipped], nSkipped, boosted, oldNice;
 static long oldIo;
-
-static int isSystemUi(const char *pkg) {
-  return !strcmp(pkg, "com.android.systemui") ||
-         !strcmp(pkg, "com.android.shell") ||
-         !strcmp(pkg, "com.android.keyguard") ||
-         !strncmp(pkg, "com.android.", 12) ||
-         !strcmp(pkg, "surfaceflinger") ||
-         !strcmp(pkg, "system_server") ||
-         !strncmp(pkg, "composer@", 9) ||
-         !strncmp(pkg, "android.hardware.", 17);
-}
+static char protectedPkg[maxProtected][pkgLen];
+static int nProtected, gameCloses;
 
 static int listed(const char *list, const char *pkg) {
   size_t n = strlen(pkg);
@@ -140,9 +131,8 @@ static void logClosed(char names[][pkgLen], int n, double avail, double total, c
 }
 
 static int memoryTight(double *avail, double *total, int atStart) {
-  (void)atStart;
   char buf[2048];
-  double hard;
+  double comfortable, hard;
   int lvl;
   if (fsRead("/proc/meminfo", buf, sizeof buf) <= 0) return 0;
   *total = memField(buf, "MemTotal:");
@@ -150,32 +140,85 @@ static int memoryTight(double *avail, double *total, int atStart) {
   if (*total <= 0 || *avail <= 0) return 0;
   {
     double swapTotal = memField(buf, "SwapTotal:"), swapFree = memField(buf, "SwapFree:");
-    if (swapTotal > 0 && swapFree < swapTotal * 0.10 && *avail < *total * 0.20) return 1;
+    if (swapTotal > 0 && swapFree < swapTotal * 0.15 && *avail < *total * 0.30) return 1;
   }
   if (*total <= 4608) {
+    comfortable = *total * 0.20;
     hard = *total * 0.08;
-    if (hard < 384) hard = 384;
+    if (comfortable < 384) comfortable = 384;
+    if (comfortable > 1024) comfortable = 1024;
+    if (hard < 192) hard = 192;
+    if (hard > 384) hard = 384;
   } else if (*total <= 8192) {
-    hard = *total * 0.10;
+    comfortable = *total * 0.35;
+    hard = *total * 0.18;
   } else {
+    comfortable = 2048;
     hard = 1024;
   }
   if (*avail < hard) return 1;
   lvl = memLevel();
   if (lvl >= 2) return 1;
+  if (*avail >= comfortable) return 0;
   if (lvl >= 1) return 1;
-  if (!fsExists("/proc/pressure/memory")) return 0;
+  if (!fsExists("/proc/pressure/memory")) return atStart;
+  return atStart && *total <= 4608;
+}
+
+static const char *cgProcs(const char *group) {
+  static char path[pathLen];
+  snprintf(path, sizeof path, "%s/%s/cgroup.procs", cpusetDir(), group);
+  return path;
+}
+
+static void protectOne(const char *text) {
+  char pkg[pkgLen];
+  size_t n = strcspn(text, "/ \t\r\n");
+  if (nProtected >= maxProtected || !n || n >= sizeof pkg) return;
+  memcpy(pkg, text, n);
+  pkg[n] = 0;
+  if (pkgValid(pkg)) snprintf(protectedPkg[nProtected++], pkgLen, "%s", pkg);
+}
+
+static void protectSystem(void) {
+  char out[256], *last;
+  char *home[] = { "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME", NULL };
+  char *ime[] = { "settings", "get", "secure", "default_input_method", NULL };
+  nProtected = 0;
+  if (shRunLow(home, 3000, out, sizeof out) == 0) {
+    trimEnd(out);
+    last = strrchr(out, '\n');
+    if (strchr(last ? last : out, '/')) protectOne(last ? last + 1 : out);
+  }
+  if (shRunLow(ime, 3000, out, sizeof out) == 0) {
+    trimEnd(out);
+    if (strchr(out, '/')) protectOne(out);
+  }
+}
+
+static int isProtected(const char *pkg) {
+  for (int i = 0; i < nProtected; i++)
+    if (!strcmp(protectedPkg[i], pkg)) return 1;
   return 0;
+}
+
+static double rssMb(long pid) {
+  char path[48], buf[96];
+  long long size, rss;
+  snprintf(path, sizeof path, "/proc/%ld/statm", pid);
+  if (fsRead(path, buf, sizeof buf) <= 0 || sscanf(buf, "%lld %lld", &size, &rss) != 2) return -1;
+  return (double)rss * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
 }
 
 static void sweep(const Ctx *c, int atStart, int force) {
   static char list[listLen], buf[procsLen], names[maxClose][pkgLen];
-  char *av[maxClose + 5] = { "sh", "-c", "for p; do cmd activity kill \"$p\"; done > /dev/null 2>&1 &", "sh" };
+  static double sizes[maxClose];
+  char *av[maxClose + 5] = { "sh", "-c", "for p; do cmd activity kill \"$p\"; sleep 1; done > /dev/null 2>&1 &", "sh" };
   char *stop[] = { "am", "force-stop", "com.android.vending", NULL };
   char *p = buf, pkg[pkgLen];
   double avail = 0, total = 0;
   long pid;
-  int n = 0, cap;
+  int n = 0, cap, low;
   if (!c->plan.cleanup) return;
   if (!force && !memoryTight(&avail, &total, atStart)) {
     if (total > 0) logSuccess("memory sufficient (%.0f of %.0f MB free): background apps left alone", avail, total);
@@ -188,27 +231,38 @@ static void sweep(const Ctx *c, int atStart, int force) {
       total = (double)mi.totalKb / 1024.0;
     }
   }
-  int memLvl = memLevel();
-  double pressure = memLvl >= 3 ? 1.0 : memLvl >= 2 ? 0.5 : memLvl >= 1 ? 0.25 : 0.1;
-  cap = force ? 6 : (int)(maxClose * pressure);
-  if (cap < 1) cap = 1;
-  if (cap > maxClose) cap = maxClose;
+  low = total > 0 && total <= 4608;
+  cap = atStart ? (low ? 6 : 12) : (low ? 3 : 6);
+  if (!atStart && gameCloses >= maxGameCloses) return;
+  if (!atStart && gameCloses + cap > maxGameCloses) cap = maxGameCloses - gameCloses;
+  if (atStart) protectSystem();
   readList(c, list, sizeof list);
-  if (fsRead("/dev/cpuset/background/cgroup.procs", buf, sizeof buf) <= 0) buf[0] = 0;
-  while (n < cap && (pid = nextApp(&p, pkg, sizeof pkg, 0))) {
+  if (fsRead(cgProcs("background"), buf, sizeof buf) <= 0) buf[0] = 0;
+  while ((pid = nextApp(&p, pkg, sizeof pkg, 0))) {
+    int slot, at, seen;
+    double mb;
     if (!cachedUser(pid)) continue;
-    if (isSystemUi(pkg)) continue;
-    if (!strcmp(pkg, c->ses.pkg)) continue;
-    int slot = closedSlot(pkg);
-    int seen = listed(list, pkg) || (slot >= 0 && closes[slot] >= maxCloses);
+    slot = closedSlot(pkg);
+    seen = listed(list, pkg) || isProtected(pkg) || !strcmp(pkg, c->ses.pkg) || (slot >= 0 && closes[slot] >= maxCloses);
     for (int i = 0; i < n && !seen; i++) seen = !strcmp(names[i], pkg);
     if (seen) continue;
-    snprintf(names[n], pkgLen, "%s", pkg);
-    av[4 + n] = names[n];
+    mb = rssMb(pid);
+    if (mb >= 0 && mb < minCloseMb) continue;
+    for (at = 0; at < n && at < cap && sizes[at] >= mb; at++) {}
+    if (at >= cap) continue;
+    if (n == cap) n--;
+    memmove(names[at + 1], names[at], (size_t)(n - at) * sizeof names[0]);
+    memmove(sizes + at + 1, sizes + at, (size_t)(n - at) * sizeof sizes[0]);
+    snprintf(names[at], pkgLen, "%s", pkg);
+    sizes[at] = mb;
     n++;
   }
+  for (int i = 0; i < n; i++) av[4 + i] = names[i];
   av[4 + n] = NULL;
-  if (n && !shRun(av, 3000, NULL, 0)) logClosed(names, n, avail, total, force ? "high I/O pressure" : "low memory");
+  if (n && !shRunLow(av, 3000, NULL, 0)) {
+    logClosed(names, n, avail, total, force ? "high I/O pressure" : "low memory");
+    if (!atStart) gameCloses += n;
+  }
   for (int i = 0; i < n; i++) countClose(names[i]);
   if (atStart && !listed(list, "com.android.vending") && !shRun(stop, 3000, NULL, 0)) logSuccess("Play Store stopped for this game");
 }
@@ -237,7 +291,7 @@ void appsKeep(const Ctx *c) {
   char *p = buf, pkg[pkgLen], val[24];
   long pid;
   readList(c, list, sizeof list);
-  if (!list[0] || fsRead("/dev/cpuset/background/cgroup.procs", buf, sizeof buf) <= 0) return;
+  if (!list[0] || fsRead(cgProcs("background"), buf, sizeof buf) <= 0) return;
   while ((pid = nextApp(&p, pkg, sizeof pkg, 1))) {
     int known = 0;
     if (!listed(list, pkg)) {
@@ -245,7 +299,7 @@ void appsKeep(const Ctx *c) {
       continue;
     }
     snprintf(val, sizeof val, "%ld", pid);
-    if (fsWrite("/dev/cpuset/foreground/cgroup.procs", val)) continue;
+    if (fsWrite(cgProcs("foreground"), val)) continue;
     for (int i = 0; i < nMoved; i++) known |= moved[i] == pid;
     if (!known && nMoved < maxMoved) moved[nMoved++] = (int)pid;
   }
@@ -255,9 +309,10 @@ void appsRelease(void) {
   char val[24];
   for (int i = 0; i < nMoved; i++) {
     snprintf(val, sizeof val, "%d", moved[i]);
-    fsWrite("/dev/cpuset/background/cgroup.procs", val);
+    fsWrite(cgProcs("background"), val);
   }
   nMoved = nClosed = nSkipped = 0;
+  nProtected = gameCloses = 0;
 }
 
 void appsUnboost(void) {
@@ -269,15 +324,12 @@ void appsUnboost(void) {
 
 void appsBoost(const Ctx *c, int pid) {
   if (!c->plan.priority || pid <= 1 || pid == boosted) return;
-  char path[64], cmd[pkgLen];
-  snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
-  if (fsReadRaw(path, cmd, sizeof cmd) > 0 && isSystemUi(cmd)) return;
   appsUnboost();
   errno = 0;
   oldNice = getpriority(PRIO_PROCESS, (id_t)pid);
-  if (errno || setpriority(PRIO_PROCESS, (id_t)pid, -5)) return;
+  if (errno || setpriority(PRIO_PROCESS, (id_t)pid, -10)) return;
   oldIo = syscall(SYS_ioprio_get, 1, pid);
-  syscall(SYS_ioprio_set, 1, pid, 1 << 13);
+  syscall(SYS_ioprio_set, 1, pid, 2 << 13);
   boosted = pid;
-  logSuccess("game process priority raised (nice -5, best-effort io)");
+  logSuccess("game process priority raised (nice -10, best-effort high io)");
 }

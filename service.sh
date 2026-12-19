@@ -24,7 +24,10 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 5
 done
 sleep 15
-[ -x "$engineDir/jxdaemon" ] || exit 0
+if [ ! -x "$engineDir/jxdaemon" ]; then
+  printf '%s\tE\tJXDaemon missing or not executable at %s\n' "$(date +%s)" "$engineDir/jxdaemon" >> "$dataDir/jx.log"
+  exit 0
+fi
 if [ -f "$dataDir/daemon.out" ] && [ "$(wc -c < "$dataDir/daemon.out")" -gt 65536 ]; then
   : > "$dataDir/daemon.out"
 fi
@@ -48,6 +51,10 @@ while true; do
   wait "$pid"
   code=$?
   [ "$code" -eq 3 ] || describe "[❌ Tweaks inactive!]"
+  if [ "$code" -eq 126 ] || [ "$code" -eq 127 ]; then
+    printf '%s\tE\tJXDaemon cannot execute (exit %s): cpu abi list %s, kernel %s\n' "$(date +%s)" "$code" "$(getprop ro.product.cpu.abilist)" "$(uname -m)" >> "$dataDir/jx.log"
+    break
+  fi
   if [ "$code" -eq 4 ] && [ "$bootWaits" -lt 60 ]; then
     [ "$bootWaits" -eq 0 ] && printf '%s\tE\tJXDaemon waiting for boot to finish, retrying\n' "$(date +%s)" >> "$dataDir/jx.log"
     bootWaits=$((bootWaits + 1))

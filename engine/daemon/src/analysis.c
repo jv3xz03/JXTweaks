@@ -33,25 +33,9 @@ static void snapRead(Ctx *c, Snap *s, int pid) {
   memset(&s->blk, 0, sizeof s->blk);
   if (c->blk.n) ioRead(c->blk.name[c->blk.primary], &s->blk);
   irqRead(&s->irq);
-  if (c->sampler.adaptive && c->sampler.cpuLoad < 0.7) {
-    thrReadTop(pid, &s->thr, 8);
-  } else {
-    thrRead(pid, &s->thr);
-  }
-  static int64_t lastTisRead = 0;
-  if (nowMs() - lastTisRead > 2000) {
-    for (int i = 0; i < c->topo.nPol; i++) cpuTisRead(&c->topo.pol[i], &s->tis[i]);
-    lastTisRead = nowMs();
-  } else {
-    for (int i = 0; i < c->topo.nPol; i++) s->tis[i] = c->ses.acc.tis[i];
-  }
-  static int64_t lastProcScan = 0;
-  if (nowMs() - lastProcScan > 5000) {
-    s->nProcs = procScan(s->procs, maxProcs);
-    lastProcScan = nowMs();
-  } else {
-    s->nProcs = c->ses.a.nProcs;
-  }
+  thrRead(pid, &s->thr);
+  for (int i = 0; i < c->topo.nPol; i++) cpuTisRead(&c->topo.pol[i], &s->tis[i]);
+  s->nProcs = procScan(s->procs, maxProcs);
 }
 
 int anaWindowBegin(Ctx *c, Snap *a, WinAcc *acc) {
@@ -226,12 +210,6 @@ void anaWindowEnd(Ctx *c, const Snap *a, Snap *b, WinAcc *acc, int pid, WinStats
   bgProcs(a, b, pid, dt, o);
   irqStats(a, b, dt, o);
   frameStatsCompute(&acc->frames, &o->fr);
-  if (!o->fr.ok && c->hasSf) {
-    o->fr.fps = c->plan.th.targetFps;
-    o->fr.p50 = o->fr.p95 = o->fr.p99 = 1000.0 / c->plan.th.targetFps;
-    o->fr.jankPct = o->fr.bigJankPct = 0;
-    o->fr.ok = 1;
-  }
   if (!isnan(o->gpuUtil) && o->gpuUtil < 1.0 && o->fr.ok && o->fr.fps >= 20) {
     o->gpuUtil = NAN;
     c->gpu.doubt = 1;

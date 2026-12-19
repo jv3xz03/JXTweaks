@@ -123,12 +123,6 @@ static const char *tokenFor(int pct) {
   return NULL;
 }
 
-static int downscaleSupported(int pct) {
-  for (int i = 0; i < cfg.nAllowed; i++)
-    if (cfg.allowed[i] == pct) return 1;
-  return 0;
-}
-
 static int parseScalings(const char *t, double *out, int max) {
   int n = 0;
   const char *p = t, *at;
@@ -312,15 +306,7 @@ static const FgApp *pickWant(Ctx *c, const Fg *fg, int *pct) {
     const Game *g;
     if (fg->app[i].adj > 0) continue;
     g = gamesFind(&c->games, fg->app[i].pkg);
-    if (g && g->downscale > 0 && g->downscale < 100) {
-      if (!cfg.avail || !downscaleSupported(g->downscale)) {
-        logError("downscale %s: configured %d%% not supported by GameManager, clearing", g->pkg, g->downscale);
-        gamesSetDownscale(&c->games, g->pkg, 0);
-        continue;
-      }
-      *pct = g->downscale;
-      return &fg->app[i];
-    }
+    if (g && g->downscale > 0 && g->downscale < 100) { *pct = g->downscale; return &fg->app[i]; }
   }
   return NULL;
 }

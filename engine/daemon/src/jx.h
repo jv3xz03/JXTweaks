@@ -65,6 +65,8 @@ void jNum(Json *j, const char *key, double v, int dec);
 void jBool(Json *j, const char *key, int v);
 
 int shRun(char *const argv[], int timeoutMs, char *out, size_t n);
+const char *cpusetDir(void);
+int shRunLow(char *const argv[], int timeoutMs, char *out, size_t n);
 int propGet(const char *key, char *out, size_t n);
 
 typedef enum { socUnknown, socQualcomm, socMediatek, socUnisoc, socExynos, socTensor, socKirin } SocVendor;
@@ -98,10 +100,10 @@ const char *cpuRoleName(int role);
 int cpuStatRead(CpuStat *s);
 void cpuUtil(const CpuStat *a, const CpuStat *b, double out[maxCpus]);
 long long cpuCurKhz(const Policy *p);
+long long cpuTopKhz(const Policy *p);
 int cpuTisRead(const Policy *p, Tis *t);
 double cpuTisAvgKhz(const Tis *a, const Tis *b);
 int thrRead(int pid, ThrSnap *s);
-void thrReadTop(int pid, ThrSnap *s, int maxThreads);
 void thrPlaceSample(int pid, PlaceAcc *acc, const CpuTopo *t);
 int procScan(Proc *out, int max);
 
@@ -131,16 +133,6 @@ typedef struct {
   int nCpu, nGpu, cpuShared, gpuShared;
 } Thermal;
 
-typedef struct {
-  int64_t lastSample;
-  int sampleMs;
-  int minSampleMs;
-  int maxSampleMs;
-  double cpuLoad;
-  double memPressure;
-  int adaptive;
-} AdaptiveSampler;
-
 int gpuDiscover(Gpu *g);
 double gpuUtil(Gpu *g);
 long long gpuCurHz(const Gpu *g);
@@ -165,7 +157,7 @@ typedef struct {
 enum { histBins = 256 };
 typedef struct {
   int64_t ts[maxFrames], last, histStart, histEnd;
-  int n, misses, mode, layersSeen;
+  int n, misses, fails, mode, layersSeen;
   double periodMs;
   char layer[160];
   unsigned hist[histBins], histTotal;
@@ -283,7 +275,6 @@ typedef struct {
   double gpuUtilSum, gpuFreqPctSum, cluFreqPctSum[maxPolicies], tCpuMax, tGpuMax, tBatMax;
   PlaceAcc place;
   FrameAcc frames;
-  Tis tis[maxPolicies];
 } WinAcc;
 
 typedef struct {
@@ -362,7 +353,6 @@ typedef struct {
   CpuStat stA;
   int64_t stT;
   double stUtil[maxCpus];
-  AdaptiveSampler sampler;
 } Ctx;
 void appsClean(const Ctx *c);
 void appsKeep(const Ctx *c);
@@ -411,15 +401,6 @@ void sesInit(Ctx *c);
 int sesTick(Ctx *c, int64_t now);
 void sesStop(Ctx *c, const char *why);
 void sesSync(Ctx *c, int64_t now);
-
-void samplerInit(Ctx *c);
-int samplerTick(Ctx *c, int64_t now);
-
-int framePaceInit(const char *pkg);
-void framePaceTick(int64_t now);
-void framePaceEnd(void);
-void framePaceSetTargetFps(double fps);
-int framePaceActive(void);
 
 int ipcListen(const char *sockPath);
 int ipcServeOne(int fd, char *(*handler)(const char *req, void *arg), void *arg);

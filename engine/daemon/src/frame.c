@@ -21,6 +21,7 @@ void frameAccReset(FrameAcc *a) {
   a->n = 0;
   a->last = 0;
   a->misses = 0;
+  a->fails = 0;
   a->mode = 0;
   a->layersSeen = 0;
   a->periodMs = 0;
@@ -153,7 +154,7 @@ static int appendNew(FrameAcc *acc, const int64_t *ts, int n) {
 static int latencyOf(const char *layer, int64_t *ts, double *period) {
   static char out[24576];
   char *av[] = { "dumpsys", "SurfaceFlinger", "--latency", (char *)layer, NULL };
-  if (shRun(av, 2500, out, sizeof out) != 0) return -1;
+  if (shRunLow(av, 2500, out, sizeof out) != 0) return -1;
   return frameParseLatency(out, ts, 160, period);
 }
 
@@ -177,7 +178,7 @@ static int pickLayer(const char *pkg, FrameAcc *acc) {
   char *line, *save = NULL, cand[maxLayers][160];
   int nc = 0, best = -1, bestN = -1;
   int64_t deadline = nowMs() + 6000;
-  if (shRun(av, 3000, out, sizeof out) != 0) return -1;
+  if (shRunLow(av, 3000, out, sizeof out) != 0) return -1;
   for (line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
     int surface, at;
     trimEnd(line);
@@ -222,9 +223,11 @@ int frameSampleSf(const char *pkg, FrameAcc *acc) {
       return -1;
     }
     if (pickLayer(pkg, acc)) {
-      acc->misses = 3;
+      acc->fails++;
+      acc->misses = acc->fails < 4 ? 3 : (acc->fails < 7 ? 12 : 40);
       return -1;
     }
+    acc->fails = 0;
   }
   n = latencyOf(acc->layer, ts, &per);
   if (n < 0) {
@@ -242,12 +245,8 @@ int frameSampleSf(const char *pkg, FrameAcc *acc) {
 
 int frameProbe(void) {
   char out[512];
-  char *av[] = { "dumpsys", "SurfaceFlinger", "--list", NULL, NULL };
-  if (shRun(av, 3000, out, sizeof out) == 0 && out[0]) return 1;
-  av[2] = "--latency";
-  av[3] = "dummy";
-  if (shRun(av, 3000, out, sizeof out) == 0 && out[0]) return 1;
-  return 0;
+  char *av[] = { "dumpsys", "SurfaceFlinger", "--list", NULL };
+  return shRun(av, 3000, out, sizeof out) == 0 && out[0];
 }
 
 static int cmpDouble(const void *a, const void *b) {

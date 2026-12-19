@@ -1065,7 +1065,7 @@ static void testSessionBalancedDirect(void) {
         "balanced applies schedutil ramp limit without trials");
   textIs("/sys/block/sda/queue/scheduler", "mq-deadline");
   check(rdNum("/proc/sys/vm/min_free_kbytes") == 32768, "balanced keeps a free-page reserve");
-  check(rdNum("/proc/sys/vm/swappiness") == 60, "balanced lowers swappiness from the profile");
+  check(rdNum("/proc/sys/vm/swappiness") == 100, "direct mode leaves swappiness at the vendor value");
   leaveGame();
   check(rdNum("/proc/sys/vm/swappiness") == 100, "swappiness restored on exit");
   check(rdNum("/proc/sys/vm/min_free_kbytes") == 8192, "free-page reserve restored on exit");
@@ -1340,7 +1340,7 @@ static void testPressureManager(void) {
   put("/proc/pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
   put("/proc/pressure/io", "some avg10=15.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
   check(runUntil(phSteady, 200), "reaches steady for pressure manager");
-  for (int i = 0; i < 16; i++) simStep();
+  for (int i = 0; i < 40; i++) simStep();
   testLogHas("high I/O pressure");
   leaveGame();
 }
@@ -1594,6 +1594,117 @@ static void testCompat(void) {
   frameSessionReset();
 }
 
+static int hasWrite(const Wr *w, int n, const char *path, const char *val) {
+  for (int i = 0; i < n; i++)
+    if (strstr(w[i].path, path) && (!val || !strcmp(w[i].val, val))) return 1;
+  return 0;
+}
+
+static void testHardwareLimits(void) {
+  static Wr w[maxWrites];
+  char why[96];
+  int n, over = 0;
+  fixture(0);
+  put("/sys/devices/system/cpu/cpufreq/policy7/scaling_available_frequencies", "3000000 2400000 1800000 1200000 600000");
+  ctxInit(&c);
+  check(c.topo.pol[2].freqs[0] == 600000 && c.topo.pol[2].freqs[4] == 3000000, "descending frequency tables are sorted");
+  n = twPlan(&c, gCpuFloor, &c.plan.prof[0], 1u << 2, w, maxWrites, why, sizeof why);
+  check(n == 1 && !strcmp(w[0].val, "1800000"), "balanced floor is the same for a descending table");
+  put("/sys/devices/system/cpu/cpufreq/policy7/cpuinfo_max_freq", "2400000");
+  put("/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq", "1800000");
+  n = twPlan(&c, gCpuFloor, &c.plan.prof[1], 1u << 2, w, maxWrites, why, sizeof why);
+  for (int i = 0; i < n; i++) over += atol(w[i].val) > 2400000;
+  check(n == 2 && !over && hasWrite(w, n, "scaling_max_freq", "2400000"), "pin never exceeds the hardware limit read at write time");
+  n = socPlan(&c, 2, w, maxWrites);
+  over = 0;
+  for (int i = 0; i < n; i++)
+    if (strstr(w[i].path, "policy7/scaling_max_freq")) over += atol(w[i].val) > 2400000;
+  check(!over, "governor pin raises the ceiling only to the hardware limit");
+  put("/sys/class/devfreq/3d00000.qcom,kgsl-3d0/available_governors", "msm-adreno-tz performance simple_ondemand");
+  put("/sys/class/devfreq/3d00000.qcom,kgsl-3d0/governor", "msm-adreno-tz");
+  put("/sys/class/devfreq/3d00000.qcom,kgsl-3d0/max_freq", "600000000");
+  put("/sys/class/devfreq/3d00000.qcom,kgsl-3d0/available_frequencies", "680000000 285000000 600000000");
+  ctxInit(&c);
+  n = twPlan(&c, gGpuFloor, &c.plan.prof[1], ~0u, w, maxWrites, why, sizeof why);
+  check(hasWrite(w, n, "/governor", "performance") && hasWrite(w, n, "/max_freq", "680000000") && hasWrite(w, n, "/min_freq", "680000000"),
+        "gpu performance sets governor and pins to the table top");
+}
+
+static void testThermalZones(void) {
+  static Wr w[maxWrites];
+  int n;
+  fixture(0);
+  put("/sys/class/thermal/thermal_zone0/policy", "power_allocator");
+  put("/sys/class/thermal/thermal_zone0/available_policies", "step_wise user_space power_allocator");
+  put("/sys/class/thermal/thermal_zone1/policy", "power_allocator");
+  put("/sys/class/thermal/cooling_device0/type", "thermal-cpufreq-0");
+  put("/sys/class/thermal/cooling_device0/cur_state", "2");
+  put("/sys/class/thermal/cooling_device1/type", "battery");
+  put("/sys/class/thermal/cooling_device1/cur_state", "1");
+  put("/sys/class/thermal/cooling_device2/type", "mtk-cl-kshutdown00");
+  put("/sys/class/thermal/cooling_device2/cur_state", "1");
+  put("/sys/class/thermal/cooling_device3/type", "thermal-devfreq-0");
+  put("/sys/class/thermal/cooling_device3/cur_state", "0");
+  put("/sys/class/thermal/cooling_device4/type", "gpu-throttle");
+  put("/sys/class/thermal/cooling_device4/cur_state", "3");
+  ctxInit(&c);
+  n = socThermal(&c, w, maxWrites);
+  check(hasWrite(w, n, "thermal_zone0/policy", "user_space"), "zone with user_space governor stops throttling");
+  check(hasWrite(w, n, "thermal_zone1/policy", "step_wise"), "zone without user_space falls back to step_wise");
+  check(hasWrite(w, n, "cooling_device0/cur_state", "0") && hasWrite(w, n, "cooling_device4/cur_state", "0"), "cpu and gpu cooling states are released");
+  check(!hasWrite(w, n, "cooling_device1", NULL) && !hasWrite(w, n, "cooling_device2", NULL) && !hasWrite(w, n, "cooling_device3", NULL),
+        "battery, shutdown and idle cooling devices are untouched");
+}
+
+static void testGentleCleanup(void) {
+  const char *procs[][3] = {
+    { "6000", "com.vivo.launcher", "900" }, { "6001", "com.google.android.inputmethod.latin", "900" },
+    { "6002", "com.example.big", "950" }, { "6003", "com.example.small", "950" },
+    { "6004", "com.example.mid", "950" }, { "6005", "com.example.service", "500" }
+  };
+  const int mb[] = { 200, 150, 300, 10, 100, 120 };
+  char rel[96], list[64] = "";
+  simSetup(4, 0, 0);
+  c.plan.cleanup = 1;
+  stubScript("cmd", "#!/bin/sh\nif [ \"$2\" = resolve-activity ]; then printf 'priority=0 match=0x1\\ncom.vivo.launcher/.Launcher\\n'; fi\n");
+  stubScript("settings", "#!/bin/sh\necho com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME\n");
+  for (int i = 0; i < 6; i++) {
+    size_t at = strlen(list);
+    snprintf(list + at, sizeof list - at, "%s%s", i ? "\n" : "", procs[i][0]);
+  }
+  put("/dev/cpuset/background/cgroup.procs", list);
+  for (int i = 0; i < 6; i++) {
+    snprintf(rel, sizeof rel, "/proc/%s/cmdline", procs[i][0]);
+    put(rel, procs[i][1]);
+    snprintf(rel, sizeof rel, "/proc/%s/oom_score_adj", procs[i][0]);
+    put(rel, procs[i][2]);
+    snprintf(rel, sizeof rel, "/proc/%s/status", procs[i][0]);
+    put(rel, "Name:\tx\nUid:\t10123\t10123\t10123\t10123\n");
+    snprintf(rel, sizeof rel, "/proc/%s/statm", procs[i][0]);
+    putf(rel, "%d %d 0 0 0 0 0\n", mb[i] * 256, mb[i] * 256);
+  }
+  put("/proc/meminfo", "MemTotal: 2000000 kB\nMemFree: 80000 kB\nMemAvailable: 300000 kB\nSwapTotal: 1000000 kB\nSwapFree: 500000 kB\n");
+  put("/proc/pressure/memory", "some avg10=7.00 avg60=0 avg300=0 total=0\nfull avg10=0.00 avg60=0 avg300=0 total=0\n");
+  appsClean(&c);
+  testLogHas("closing 2 background apps: com.example.big com.example.mid");
+  check(testLogCount("launcher") == 0 && testLogCount("inputmethod") == 0, "home launcher and keyboard are never closed");
+  check(testLogCount("com.example.small") == 0 && testLogCount("com.example.service") == 0, "tiny and in-use apps are left alone");
+  appsRelease();
+}
+
+static void testFrameBackoff(void) {
+  static FrameAcc acc;
+  int peak = 0;
+  frameAccReset(&acc);
+  latencyFile("sv.txt", 0, 0);
+  latencyFile("act.txt", 0, 0);
+  for (int i = 0; i < 40; i++) {
+    frameSampleSf("com.example.game", &acc);
+    if (acc.misses > peak) peak = acc.misses;
+  }
+  check(acc.fails >= 4 && peak >= 12, "repeated failed layer lookups back off further");
+}
+
 static void testRealKernel(void) {
   CpuStat a, b;
   VmStat vm;
@@ -1659,6 +1770,10 @@ int main(void) {
   testTimelineSkipsUnseenFrames();
   testSessionThrottleToggle();
   testCompat();
+  testHardwareLimits();
+  testThermalZones();
+  testGentleCleanup();
+  testFrameBackoff();
   testRealKernel();
   printf("%d checks, %d failures\n", checks, fails);
   {

@@ -25,7 +25,7 @@ Only use that link, or a zip you built yourself from this repository.
 ## Features
 
 - Two profiles per game, Balanced and Performance. Both apply the same tunes at game start. Performance pins CPU and GPU clocks to maximum and sets the performance governor. Balanced sets CPU floors to 60% and keeps the stock CPU governor.
-- Pressure manager watches memory and I/O pressure during a game. It closes cached background apps with a cooldown, leaves the game and SystemUI alone, and backs off under critical memory pressure.
+- Pressure manager watches memory and I/O pressure during a game. It closes only cached background apps, largest first and a few at a time, leaves the game, home launcher and keyboard alone, and backs off under critical memory pressure.
 - WebUI with live readings, per-game settings, an analysis view and a Success/Error log.
 - Per-game Disable Thermal Throttling and Do Not Disturb switches.
 - Per-game Enable Downscaling, from 0.10x to 1.00x in 0.05 steps, through Android's GameManager.
@@ -47,7 +47,7 @@ Derived from `customize.sh`, `module.prop`, `update-binary` and the daemon sourc
 | --- | --- |
 | Android | 8.0 or newer (API 26) |
 | Root | KernelSU, APatch, or Magisk 20.4 or newer |
-| Architecture | arm64 or arm. The bundled binary is arm64-v8a. armeabi-v7a must be built from source |
+| Architecture | arm64 or arm. The bundled binary is arm64-v8a. The installer tests each bundled ABI and uses the first that runs. Phones with 32-bit Android need an armeabi-v7a binary built on the phone |
 | Kernel | `/proc/stat`, `/proc/meminfo` and cpufreq policies exposed |
 | Android tools | `getprop`, `pm`, `cmd`, `dumpsys`, `settings` |
 | WebUI | KernelSU or APatch manager, or a Magisk WebUI host such as MMRL or WebUI X |
@@ -88,8 +88,8 @@ Apps listed in `notifList.txt` (copied to `/data/adb/jxtweaks` on install) are m
 
 ## Warnings
 
-- With Disable Thermal Throttling on, battery overcurrent protection is also stopped (only at 30% battery or more) and thermal zones use `step_wise`. JXDaemon applies no temperature back-off of its own below the 47 C battery cutoff, and the Android thermal status is held at none. Kernel and hardware emergency protection is not touched.
-- Background apps are closed only when free memory is low for the phone's RAM size. During a game this is rechecked at most every 30 seconds on low-RAM devices and every 90 seconds on other devices, only while memory is tight or pressure reaches 5% some / 1% full.
+- With Disable Thermal Throttling on, battery overcurrent protection is also stopped (only at 30% battery or more) and thermal zones switch to the `user_space` governor (or `step_wise` when the kernel lacks it) and CPU/GPU cooling states are released. JXDaemon applies no temperature back-off of its own below the 47 C battery cutoff, and the Android thermal status is held at none. Kernel and hardware emergency protection is not touched.
+- Background apps are closed only when free memory is low for the phone's RAM size. During a game this is rechecked at most every 60 seconds on low-RAM devices and every 120 seconds on other devices, at most 12 apps per game, only while memory is tight or pressure reaches 5% some / 1% full.
 - You are responsible for what you change on your device. See [TOS.md](TOS.md).
 
 ## Known limitations

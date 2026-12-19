@@ -28,19 +28,41 @@ logLine S "$installKind $version started"
 ui_print "- JX Tweaks $version by Jv3xz0 ($installKind)"
 ui_print "- Root solution: $rootSolution"
 [ "$API" -ge "$minApi" ] || fail "Android 8.0 or newer is required, this device has API $API"
+abiList=$(getprop ro.product.cpu.abilist 2> /dev/null)
 case "$ARCH" in
-  arm64) abi=arm64-v8a ;;
-  arm) abi=armeabi-v7a ;;
+  arm64) abis="arm64-v8a armeabi-v7a" ;;
+  arm) abis="armeabi-v7a arm64-v8a" ;;
   *) fail "Unsupported architecture: $ARCH (arm64 or arm required)" ;;
 esac
-daemonBinary=$MODPATH/engine/bin/$abi/jxdaemon
-[ -f "$daemonBinary" ] || fail "JXDaemon for $abi is missing. Build the module with engine/build.sh"
+case "$abiList" in
+  arm64*) abis="arm64-v8a armeabi-v7a" ;;
+  armeabi*) abis="armeabi-v7a arm64-v8a" ;;
+esac
+daemonBinary=
+found=0
+for abi in $abis; do
+  candidate=$MODPATH/engine/bin/$abi/jxdaemon
+  [ -f "$candidate" ] || continue
+  found=1
+  if [ "$BOOTMODE" = "true" ]; then
+    chmod 0755 "$candidate"
+    if ! "$candidate" --data "$dataDir" version > /dev/null 2>&1; then
+      logLine E "JXDaemon $abi cannot run on this device"
+      continue
+    fi
+  fi
+  daemonBinary=$candidate
+  break
+done
+[ "$found" = 1 ] || fail "JXDaemon is missing for ${abis%% *}. Build the module with engine/build.sh"
+[ -n "$daemonBinary" ] || fail "No JXDaemon binary runs on this device (cpu abi list: ${abiList:-unknown}, kernel $(uname -m)). Build one on the device with engine/build.sh native"
+logLine S "JXDaemon $abi selected (cpu abi list: ${abiList:-unknown}, kernel $(uname -m))"
 if [ "$BOOTMODE" = "true" ]; then
   for tool in getprop pm cmd dumpsys settings; do
     command -v "$tool" > /dev/null 2>&1 || fail "Required Android tool is missing: $tool"
   done
   [ -r /proc/stat ] && [ -r /proc/meminfo ] || fail "Kernel does not expose /proc/stat and /proc/meminfo"
-  ls -d /sys/devices/system/cpu/cpufreq/policy* > /dev/null 2>&1 || fail "Kernel does not expose cpufreq controls"
+  ls -d /sys/devices/system/cpu/cpufreq/policy* /sys/devices/system/cpu/cpu0/cpufreq > /dev/null 2>&1 || fail "Kernel does not expose cpufreq controls"
   chmod 0755 "$daemonBinary"
   detected=$("$daemonBinary" --data "$dataDir" detect 2> /dev/null) || fail "JXDaemon cannot run on this device"
   ui_print "- Chipset: $(printf '%s\n' "$detected" | sed -n 's/^socVendor=//p') $(printf '%s\n' "$detected" | sed -n 's/^socName=//p')"
@@ -56,7 +78,7 @@ modulesDir=${JX_MODULES:-/data/adb/modules}
 if [ "$BOOTMODE" = "true" ] || [ -n "$JX_MODULES" ]; then
   . "$MODPATH/engine/jxconflicts.sh"
   conflictFile="$dataDir/conflicts.tmp"
-  ui_print "- Conflict check: detecting conflicting modules..."
+  ui_print "- Conflict check: checking for conflict modules..."
   conflictStart=$(date +%s)
   jxFindConflicts "$modulesDir" "$conflictFile"
   ui_print "- Conflict check: checked $jxScanned installed module(s) in $(($(date +%s) - conflictStart))s"

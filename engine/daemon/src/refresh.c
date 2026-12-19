@@ -442,16 +442,7 @@ static const Game *pickWant(Ctx *c, const Fg *fg, const FgApp **app) {
     const Game *g;
     if (fg->app[i].adj > 0) continue;
     g = gamesFind(&c->games, fg->app[i].pkg);
-    if (g && g->refresh > 0) {
-      if (!rfSupported(g->refresh)) {
-        logError("refresh %s: configured %d Hz not supported by display (supports %d-%d Hz), clearing",
-                 g->pkg, g->refresh, cfg.n ? cfg.rates[0] : 0, cfg.n ? cfg.rates[cfg.n-1] : 0);
-        gamesSetRefresh(&c->games, g->pkg, 0);
-        continue;
-      }
-      *app = &fg->app[i];
-      return g;
-    }
+    if (g && g->refresh > 0) { *app = &fg->app[i]; return g; }
   }
   return NULL;
 }

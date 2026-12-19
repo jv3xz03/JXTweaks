@@ -62,9 +62,7 @@ static void readFreqList(Policy *p) {
   if (fsReadRaw(path, buf, sizeof buf) > 0 && (n = parseNums(buf, v, maxFreqs)) > 0) {
     for (int i = 0; i < n; i++) p->freqs[i] = (long long)v[i];
     p->nFreq = n;
-    return;
-  }
-  {
+  } else {
     Tis t;
     if (cpuTisRead(p, &t) > 0)
       for (int i = 0; i < t.n && i < maxFreqs; i++) p->freqs[p->nFreq++] = t.f[i];
@@ -75,6 +73,17 @@ static void readFreqList(Policy *p) {
     while (j >= 0 && p->freqs[j] > k) { p->freqs[j + 1] = p->freqs[j]; j--; }
     p->freqs[j + 1] = k;
   }
+}
+
+long long cpuTopKhz(const Policy *p) {
+  char path[pathLen + 48];
+  double hw;
+  long long top = 0;
+  snprintf(path, sizeof path, "%s/cpuinfo_max_freq", p->dir);
+  if (fsReadNum(path, &hw) || hw <= 0) hw = (double)p->maxKhz;
+  for (int i = 0; i < p->nFreq; i++)
+    if (p->freqs[i] > top && (double)p->freqs[i] <= hw) top = p->freqs[i];
+  return top ? top : (long long)hw;
 }
 
 static int rateRank(const char *n) {
@@ -162,6 +171,7 @@ static int addPolicy(CpuTopo *t, const char *dir, int id, int dedupe) {
   snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", p->cpus[0]);
   if (fsReadNum(path, &p->capacity) == 0 && p->capacity > 0) p->hasCap = 1;
   readFreqList(p);
+  p->maxKhz = cpuTopKhz(p);
   if (p->governor[0]) findRate(p);
   for (int k = 0; k < p->nCpu; k++) {
     t->cpuPol[p->cpus[k]] = t->nPol;
@@ -347,41 +357,4 @@ int procScan(Proc *out, int max) {
     cnt++;
   }
   return cnt;
-}
-
-static int thrCmp(const void *a, const void *b) {
-  const Thr *ta = (const Thr *)a, *tb = (const Thr *)b;
-  return (tb->ticks > ta->ticks) - (tb->ticks < ta->ticks);
-}
-
-void thrReadTop(int pid, ThrSnap *s, int maxThreads) {
-  static char names[maxThr][64];
-  char path[96], buf[1024], scratch[1024], comm[32], *tok[64];
-  int n = fsList("/proc/%d/task", names, maxThr);
-  Thr tmp[maxThr];
-  int cnt = 0;
-  for (int i = 0; i < n && cnt < maxThr; i++) {
-    Thr *t = &tmp[cnt];
-    snprintf(path, sizeof path, "/proc/%d/task/%s/stat", pid, names[i]);
-    if (fsReadRaw(path, buf, sizeof buf) <= 0) continue;
-    int nt = statFields(buf, comm, sizeof comm, scratch, sizeof scratch, tok, 64);
-    if (nt < 37) continue;
-    memset(t, 0, sizeof *t);
-    t->tid = atoi(names[i]);
-    snprintf(t->comm, sizeof t->comm, "%.15s", comm);
-    t->ticks = strtoull(tok[11], NULL, 10) + strtoull(tok[12], NULL, 10);
-    t->cpu = atoi(tok[36]);
-    snprintf(path, sizeof path, "/proc/%d/task/%s/schedstat", pid, names[i]);
-    if (fsReadRaw(path, buf, sizeof buf) > 0) {
-      unsigned long long run, wait, sl;
-      if (sscanf(buf, "%llu %llu %llu", &run, &wait, &sl) == 3) {
-        t->waitNs = wait;
-        t->slices = sl;
-      }
-    }
-    cnt++;
-  }
-  qsort(tmp, cnt, sizeof(Thr), thrCmp);
-  s->n = cnt < maxThreads ? cnt : maxThreads;
-  memcpy(s->t, tmp, s->n * sizeof(Thr));
 }

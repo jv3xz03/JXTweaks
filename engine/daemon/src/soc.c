@@ -173,7 +173,7 @@ static void cpuText(unsigned long m, char *out, size_t n) {
 static void narrow(List *l, const char *group, unsigned long want) {
   char path[pathLen], cur[valLen], val[valLen];
   unsigned long have, m;
-  snprintf(path, sizeof path, "/dev/cpuset/%s/cpus", group);
+  snprintf(path, sizeof path, "%s/%s/cpus", cpusetDir(), group);
   if (fsRead(path, cur, sizeof cur) <= 0) return;
   have = cpuMask(cur);
   m = have & want;
@@ -222,14 +222,14 @@ int socPlan(const Ctx *c, int level, Wr *out, int max) {
   List l = { out, 0, max };
   for (int i = 0; i < c->topo.nPol && level > 1; i++) {
     char path[pathLen], val[valLen];
-    double curMax;
-    // Don't write governor here - cpuFloor handles it
-    snprintf(path, sizeof path, "%s/scaling_max_freq", c->topo.pol[i].dir);
-    if (fsReadNum(path, &curMax) == 0 && curMax > 0) {
-      snprintf(val, sizeof val, "%.0f", curMax);
-    } else {
-      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
+    char govs[160];
+    snprintf(path, sizeof path, "%s/scaling_available_governors", c->topo.pol[i].dir);
+    if (fsRead(path, govs, sizeof govs) <= 0 || hasText(govs, "performance")) {
+      snprintf(path, sizeof path, "%s/scaling_governor", c->topo.pol[i].dir);
+      put(&l, path, "performance", "");
     }
+    snprintf(path, sizeof path, "%s/scaling_max_freq", c->topo.pol[i].dir);
+    snprintf(val, sizeof val, "%lld", cpuTopKhz(&c->topo.pol[i]));
     put(&l, path, val, "");
   }
   common(c, &l);
@@ -245,6 +245,29 @@ int socPlan(const Ctx *c, int level, Wr *out, int max) {
   return l.n;
 }
 
+static int coolingThrottles(const char *type) {
+  static const char *const want[] = { "cpu", "gpu", "mali", "devfreq", NULL };
+  static const char *const never[] = { "shutdown", "battery", "charg", "lcd", "backlight", "modem", "camera", "flash", NULL };
+  int hit = 0;
+  for (int i = 0; never[i]; i++)
+    if (hasText(type, never[i])) return 0;
+  for (int i = 0; want[i]; i++) hit |= hasText(type, want[i]);
+  return hit;
+}
+
+static void coolingRelease(List *l, const char *root) {
+  static char names[128][64];
+  int n = fsList(root, names, 128);
+  for (int i = 0; i < n; i++) {
+    char path[pathLen], type[48];
+    if (!hasPrefix(names[i], "cooling_device")) continue;
+    snprintf(path, sizeof path, "%s/%s/type", root, names[i]);
+    if (fsRead(path, type, sizeof type) <= 0 || !coolingThrottles(type)) continue;
+    snprintf(path, sizeof path, "%s/%s/cur_state", root, names[i]);
+    put(l, path, "0", "");
+  }
+}
+
 static void thermalPolicy(List *l) {
   static char names[128][64];
   static const char *const roots[] = { "/sys/class/thermal", "/sys/devices/virtual/thermal", NULL };
@@ -252,11 +275,16 @@ static void thermalPolicy(List *l) {
     int n = fsList(roots[r], names, 128);
     if (!n) continue;
     for (int i = 0; i < n; i++) {
-      char path[pathLen], cur[valLen];
+      char path[pathLen], cur[valLen], avail[pathLen], list[160];
       if (!hasPrefix(names[i], "thermal_zone")) continue;
       snprintf(path, sizeof path, "%s/%s/policy", roots[r], names[i]);
-      if (fsRead(path, cur, sizeof cur) > 0 && strcmp(cur, "step_wise")) put(l, path, "step_wise", "");
+      if (fsRead(path, cur, sizeof cur) <= 0) continue;
+      snprintf(avail, sizeof avail, "%s/%s/available_policies", roots[r], names[i]);
+      if (fsRead(avail, list, sizeof list) > 0 && hasText(list, "user_space")) {
+        if (strcmp(cur, "user_space")) put(l, path, "user_space", "");
+      } else if (strcmp(cur, "step_wise")) put(l, path, "step_wise", "");
     }
+    coolingRelease(l, roots[r]);
     break;
   }
 }
@@ -281,45 +309,32 @@ int socPpm(Wr *out, int max) {
 }
 
 int socThermal(const Ctx *c, Wr *out, int max) {
+  static const char *const services[] = {
+    "thermald", "thermal_manager", "thermal", "thermal-engine", "vendor.thermal-engine", "mi_thermald", NULL
+  };
   List l = { out, 0, max };
   if (c->dev.soc == socMediatek) {
-    put(&l, "/sys/kernel/eara_thermal/enable", "1", "1");
+    put(&l, "/sys/kernel/eara_thermal/enable", "0", "1");
     ppmThermal(&l);
     int charged = batLevel(&c->therm) >= 30;
     static const char *const limits[] = { "ignore_thermal_protect", "ignore_batt_percent", "ignore_pbm_limited",
                                           "ignore_batt_oc", "ignore_low_batt" };
     for (int i = 0; i < (charged ? 5 : 3); i++) {
       char val[valLen], rest[valLen];
-      snprintf(val, sizeof val, "%s 0", limits[i]);
-      snprintf(rest, sizeof rest, "%s 1", limits[i]);
+      snprintf(val, sizeof val, "%s 1", limits[i]);
+      snprintf(rest, sizeof rest, "%s 0", limits[i]);
       put(&l, "/proc/gpufreq/gpufreq_power_limited", val, rest);
     }
-    if (charged) put(&l, "/proc/mtk_batoc_throttling/battery_oc_protect_stop", "stop 0", "stop 1");
-    for (int i = 0; i < c->topo.nPol; i++) {
-      char path[pathLen], val[valLen];
-      snprintf(path, sizeof path, "/proc/gpufreq/gpufreq_thermal_limit_%d", i);
-      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
-      put(&l, path, val, "");
-    }
-    for (int i = 0; i < c->topo.nPol; i++) {
-      char path[pathLen], val[valLen];
-      snprintf(path, sizeof path, "/proc/gpufreq/gpufreq_thermal_protect_limit_%d", i);
-      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
-      put(&l, path, val, "");
-    }
-    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_thermal_protect 0", "ignore_thermal_protect 1");
-    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_batt_percent 0", "ignore_batt_percent 1");
-    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_pbm_limited 0", "ignore_pbm_limited 1");
+    if (charged) put(&l, "/proc/mtk_batoc_throttling/battery_oc_protect_stop", "stop 1", "stop 0");
   }
   if (c->dev.soc == socQualcomm) {
-    put(&l, "/sys/class/kgsl/kgsl-3d0/throttling", "1", "1");
-    put(&l, "/sys/module/msm_thermal/parameters/enabled", "Y", "Y");
-    for (int i = 0; i < c->topo.nPol; i++) {
-      char path[pathLen], val[valLen];
-      snprintf(path, sizeof path, "/sys/class/thermal/thermal_zone%d/trip_point_0_temp", i);
-      snprintf(val, sizeof val, "%d", 100000);
-      put(&l, path, val, "");
-    }
+    put(&l, "/sys/class/kgsl/kgsl-3d0/throttling", "0", "1");
+    put(&l, "/sys/module/msm_thermal/parameters/enabled", "N", "Y");
+  }
+  for (int i = 0; services[i]; i++) {
+    char path[64], state[valLen];
+    snprintf(path, sizeof path, "svc:%s", services[i]);
+    if (!engReadVal(path, state, sizeof state) && !strcmp(state, "running")) add(&l, path, "stopped", "");
   }
   for (int i = 0; i < c->topo.nPol; i++) {
     char val[valLen];
@@ -328,6 +343,6 @@ int socThermal(const Ctx *c, Wr *out, int max) {
   }
   thermalPolicy(&l);
   char status[valLen];
-  if (!engReadVal("thermal:status", status, sizeof status)) add(&l, "thermal:status", "1", "");
+  if (!engReadVal("thermal:status", status, sizeof status)) add(&l, "thermal:status", "0", "");
   return l.n;
 }

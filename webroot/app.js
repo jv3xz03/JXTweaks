@@ -714,7 +714,8 @@ By Jv3xz0
     const wasLoaded = state.logsLoaded;
     if (manual) { progress(true); btn.setAttribute('aria-busy', 'true'); }
     try {
-      const r = await exec(daemonCmd + ' log 300');
+      let r = await exec(daemonCmd + ' log 300');
+      if (!r.stdout.trim()) r = await exec('tail -n 300 ' + dataDir + '/jx.log');
       if (state.logsLoaded && r.stdout === state.logRaw) {
         if (manual) { progress(false); btn.removeAttribute('aria-busy'); }
         return;
