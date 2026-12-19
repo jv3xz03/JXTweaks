@@ -13,8 +13,8 @@ By Jv3xz0
 #include <sys/syscall.h>
 #include <unistd.h>
 
-enum { maxMoved = 32, maxSkipped = 128, maxClose = 16, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
-enum { moderateSomePct = 10, highSomePct = 20, reliefFullPct = 5, criticalFullPct = 15, cachedAdjMin = 200, appUidMin = 10000 };
+enum { maxMoved = 32, maxSkipped = 128, maxClose = 8, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
+enum { moderateSomePct = 20, highSomePct = 40, reliefFullPct = 10, criticalFullPct = 20, cachedAdjMin = 200, appUidMin = 10000 };
 static char closed[maxClosed][pkgLen];
 static int closes[maxClosed], nClosed;
 static int moved[maxMoved], nMoved, skipped[maxSkipped], nSkipped, boosted, oldNice;

@@ -79,20 +79,20 @@ static void thermalOn(Ctx *c) {
   if (s->cutoff || s->lockout || engGroupActive(&c->eng, gThermal)) return;
   if (isnan(tb) || tb >= dynCutoff) {
     s->cutoff = 1;
-    logError(isnan(tb) ? "Cutoff: battery temperature unreadable, thermal throttling left stock"
-                       : "Cutoff: battery too hot, thermal throttling left stock");
+    logError(isnan(tb) ? "Cutoff: battery temperature unreadable, thermal limits left stock"
+                       : "Cutoff: battery too hot, thermal limits left stock");
     return;
   }
   found = socThermal(c, w, maxWrites);
   n = applyEach(c, gThermal, w, found, &failed);
   if (n) {
-    logSuccess("thermal throttling disabled for %s (%d controls)", s->pkg, n);
+    logSuccess("thermal limits raised for %s (%d controls)", s->pkg, n);
     for (int i = 0; i < c->eng.n; i++)
       if (c->eng.e[i].active && c->eng.e[i].group == gThermal)
         logSuccess("thermal control: %s = %s", c->eng.e[i].path, c->eng.e[i].applied);
-  } else if (failed) logError("Disable Thermal Throttling: %d controls rejected the write, stock thermal kept", failed);
-  else if (found) logSuccess("Disable Thermal Throttling: %d controls already at target, nothing changed", found);
-  else logError("Disable Thermal Throttling: no supported control, stock thermal kept");
+  } else if (failed) logError("Thermal Limits: %d controls rejected the write, stock thermal kept", failed);
+  else if (found) logSuccess("Thermal Limits: %d controls already at target, nothing changed", found);
+  else logError("Thermal Limits: no supported control, stock thermal kept");
 }
 
 static void cutoffCheck(Ctx *c) {
@@ -104,7 +104,7 @@ static void cutoffCheck(Ctx *c) {
   if (!isnan(tb) && tb < dynCutoff) return;
   engRevertGroup(&c->eng, gThermal);
   s->cutoff = 1;
-  logSuccess("Cutoff: battery %.1f C, stock thermal throttling restored", tb);
+  logSuccess("Cutoff: battery %.1f C, stock thermal limits restored", tb);
 }
 
 static void thermalHold(Ctx *c) {
@@ -568,8 +568,15 @@ static void step(Ctx *c, int64_t now) {
         if (c->hasPsi && (mp >= 2 || iop >= 2)) wait = pressureReliefMs;
         if (now - s->cleanAt >= wait) {
           int inTuning = (s->ph == phBaseline || s->ph == phTrial || s->ph == phMeasure);
-          int heavyLoad = (!isnan(s->last.gpuUtil) && s->last.gpuUtil > 80) || (!isnan(s->last.cluUtil[0]) && s->last.cluUtil[0] > 80);
-          if (!inTuning && !heavyLoad) {
+          int inGameplay = s->ph == phSteady;
+          int heavyLoad = (!isnan(s->last.gpuUtil) && s->last.gpuUtil > 70) || (!isnan(s->last.cluUtil[0]) && s->last.cluUtil[0] > 70);
+          MemInfo mi;
+          int criticalMem = 0;
+          if (memInfoRead(&mi) && mi.totalKb > 0) {
+            criticalMem = (mi.availKb * 100 / mi.totalKb) < 5;
+          }
+          int criticalPsi = (!isnan(s->last.memPsiFull) && s->last.memPsiFull > 10.0);
+          if (!inTuning && !inGameplay && !heavyLoad && !criticalMem && !criticalPsi) {
             if (mp >= 1 && appsRelieve(c)) s->cleanAt = now;
             else if (iop >= 2 && appsRelieveIo(c)) s->cleanAt = now;
           }

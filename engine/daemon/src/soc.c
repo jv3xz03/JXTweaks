@@ -277,32 +277,45 @@ int socPpm(Wr *out, int max) {
 }
 
 int socThermal(const Ctx *c, Wr *out, int max) {
-  static const char *const services[] = {
-    "thermald", "thermal_manager", "thermal", "thermal-engine", "vendor.thermal-engine", "mi_thermald", NULL
-  };
   List l = { out, 0, max };
   if (c->dev.soc == socMediatek) {
-    put(&l, "/sys/kernel/eara_thermal/enable", "0", "1");
+    put(&l, "/sys/kernel/eara_thermal/enable", "1", "1");
     ppmThermal(&l);
     int charged = batLevel(&c->therm) >= 30;
     static const char *const limits[] = { "ignore_thermal_protect", "ignore_batt_percent", "ignore_pbm_limited",
                                           "ignore_batt_oc", "ignore_low_batt" };
     for (int i = 0; i < (charged ? 5 : 3); i++) {
       char val[valLen], rest[valLen];
-      snprintf(val, sizeof val, "%s 1", limits[i]);
-      snprintf(rest, sizeof rest, "%s 0", limits[i]);
+      snprintf(val, sizeof val, "%s 0", limits[i]);
+      snprintf(rest, sizeof rest, "%s 1", limits[i]);
       put(&l, "/proc/gpufreq/gpufreq_power_limited", val, rest);
     }
-    if (charged) put(&l, "/proc/mtk_batoc_throttling/battery_oc_protect_stop", "stop 1", "stop 0");
+    if (charged) put(&l, "/proc/mtk_batoc_throttling/battery_oc_protect_stop", "stop 0", "stop 1");
+    for (int i = 0; i < c->topo.nPol; i++) {
+      char path[pathLen], val[valLen];
+      snprintf(path, sizeof path, "/proc/gpufreq/gpufreq_thermal_limit_%d", i);
+      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
+      put(&l, path, val, "");
+    }
+    for (int i = 0; i < c->topo.nPol; i++) {
+      char path[pathLen], val[valLen];
+      snprintf(path, sizeof path, "/proc/gpufreq/gpufreq_thermal_protect_limit_%d", i);
+      snprintf(val, sizeof val, "%lld", c->topo.pol[i].maxKhz);
+      put(&l, path, val, "");
+    }
+    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_thermal_protect 0", "ignore_thermal_protect 1");
+    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_batt_percent 0", "ignore_batt_percent 1");
+    put(&l, "/proc/gpufreq/gpufreq_power_limited", "ignore_pbm_limited 0", "ignore_pbm_limited 1");
   }
   if (c->dev.soc == socQualcomm) {
-    put(&l, "/sys/class/kgsl/kgsl-3d0/throttling", "0", "1");
-    put(&l, "/sys/module/msm_thermal/parameters/enabled", "N", "Y");
-  }
-  for (int i = 0; services[i]; i++) {
-    char path[64], state[valLen];
-    snprintf(path, sizeof path, "svc:%s", services[i]);
-    if (!engReadVal(path, state, sizeof state) && !strcmp(state, "running")) add(&l, path, "stopped", "");
+    put(&l, "/sys/class/kgsl/kgsl-3d0/throttling", "1", "1");
+    put(&l, "/sys/module/msm_thermal/parameters/enabled", "Y", "Y");
+    for (int i = 0; i < c->topo.nPol; i++) {
+      char path[pathLen], val[valLen];
+      snprintf(path, sizeof path, "/sys/class/thermal/thermal_zone%d/trip_point_0_temp", i);
+      snprintf(val, sizeof val, "%d", 100000);
+      put(&l, path, val, "");
+    }
   }
   for (int i = 0; i < c->topo.nPol; i++) {
     char val[valLen];
@@ -311,6 +324,6 @@ int socThermal(const Ctx *c, Wr *out, int max) {
   }
   thermalPolicy(&l);
   char status[valLen];
-  if (!engReadVal("thermal:status", status, sizeof status)) add(&l, "thermal:status", "0", "");
+  if (!engReadVal("thermal:status", status, sizeof status)) add(&l, "thermal:status", "1", "");
   return l.n;
 }
