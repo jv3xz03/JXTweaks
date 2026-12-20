@@ -58,6 +58,11 @@ static int applyEach(Ctx *c, int group, const Wr *w, int n, int *failed) {
       logSuccess("cooling control left to the kernel: %s", err);
       continue;
     }
+    if (strstr(err, "write svc:") || strstr(err, "/bus_dcvs/")) {
+      logSuccess("control locked by this device, left stock: %s", err);
+      if (failed) ++*failed;
+      continue;
+    }
     logError("apply %s failed: %s", groupNames[group], err);
     if (failed) ++*failed;
   }

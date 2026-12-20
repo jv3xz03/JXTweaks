@@ -14,7 +14,7 @@ By Jv3xz0
 #include <unistd.h>
 
 enum { maxMoved = 32, maxSkipped = 128, maxClose = 48, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
-enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12, maxCompact = 8 };
+enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, startAdjMin = 700, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12, maxCompact = 8 };
 static char closed[maxClosed][pkgLen];
 static int closes[maxClosed], nClosed;
 static int moved[maxMoved], nMoved, skipped[maxSkipped], nSkipped, boosted, oldNice;
@@ -58,10 +58,10 @@ static long nextApp(char **p, char *pkg, size_t n, int useSkip) {
   return 0;
 }
 
-static int cachedUser(long pid) {
+static int cachedUser(long pid, int atStart) {
   char path[48], buf[4096], *p;
   snprintf(path, sizeof path, "/proc/%ld/oom_score_adj", pid);
-  if (fsRead(path, buf, sizeof buf) <= 0 || strtol(buf, NULL, 10) < cachedAdjMin) return 0;
+  if (fsRead(path, buf, sizeof buf) <= 0 || strtol(buf, NULL, 10) < (atStart ? startAdjMin : cachedAdjMin)) return 0;
   snprintf(path, sizeof path, "/proc/%ld/status", pid);
   if (fsRead(path, buf, sizeof buf) <= 0) return 0;
   p = strstr(buf, "\nUid:");
@@ -262,7 +262,7 @@ static void sweep(const Ctx *c, int atStart, int force) {
   while ((pid = nextApp(&p, pkg, sizeof pkg, 0))) {
     int slot, at, seen;
     double mb;
-    if (!cachedUser(pid)) continue;
+    if (!cachedUser(pid, atStart)) continue;
     slot = closedSlot(pkg);
     seen = listed(list, pkg) || isProtected(pkg) || !strcmp(pkg, c->ses.pkg) || (slot >= 0 && closes[slot] >= again);
     for (int i = 0; i < n && !seen; i++) seen = !strcmp(names[i], pkg);
