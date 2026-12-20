@@ -238,6 +238,7 @@ typedef struct {
 
 int engInit(Engine *e, const char *journalFile, const char *bootId);
 int engApplyGroup(Engine *e, int group, const Wr *w, int n, char *err, size_t errN);
+int uclampEq(const char *path, const char *applied, const char *cur);
 int engRevertGroup(Engine *e, int group);
 int engRevertAll(Engine *e);
 int engReassert(Engine *e);

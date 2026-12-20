@@ -1379,6 +1379,28 @@ static void testTimelineSkipsUnseenFrames(void) {
   frameSource = old;
 }
 
+static int freezeFeed(const char *pkg, FrameAcc *a) {
+  (void)pkg;
+  a->ts[a->n++] = feedBase;
+  a->ts[a->n++] = feedBase + 900000000LL;
+  a->last = feedBase + 900000000LL;
+  return 2;
+}
+
+static void testFreezeLog(void) {
+  FrameSrc old = frameSource;
+  simSetup(4, 0, 0);
+  put("/proc/vmstat", "pswpin 10\npswpout 20\nworkingset_refault_file 5\npgmajfault 3\n");
+  frameSource = freezeFeed;
+  timelineStart("freeze.test.game", 1000);
+  feedBase = 1000000000LL;
+  timelineTick("freeze.test.game", 50, 3000);
+  feedBase = 3000000000LL;
+  timelineTick("freeze.test.game", 50, 5000);
+  testLogHas("freeze 900 ms");
+  frameSource = old;
+}
+
 #define ppm "/proc/ppm/policy_status"
 
 static void stubScript(const char *name, const char *body) {
@@ -1630,6 +1652,12 @@ static void testHardwareLimits(void) {
         "gpu performance sets governor and pins to the table top");
 }
 
+static void testUclampMax(void) {
+  check(uclampEq("/dev/cpuctl/top-app/cpu.uclamp.min", "100.00", "max"), "kernel max counts as uclamp 100");
+  check(!uclampEq("/dev/cpuctl/top-app/cpu.uclamp.min", "40.00", "max"), "max does not satisfy a lower uclamp target");
+  check(!uclampEq("/proc/sys/vm/swappiness", "100.00", "max"), "max is only accepted for uclamp nodes");
+}
+
 static void testThermalZones(void) {
   static Wr w[maxWrites];
   int n;
@@ -1768,9 +1796,11 @@ int main(void) {
   testMemoryRelief();
   testPressureManager();
   testTimelineSkipsUnseenFrames();
+  testFreezeLog();
   testSessionThrottleToggle();
   testCompat();
   testHardwareLimits();
+  testUclampMax();
   testThermalZones();
   testGentleCleanup();
   testFrameBackoff();

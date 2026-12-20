@@ -54,6 +54,10 @@ static int applyEach(Ctx *c, int group, const Wr *w, int n, int *failed) {
       done += r;
       continue;
     }
+    if (strstr(err, "/cooling_device")) {
+      logSuccess("cooling control left to the kernel: %s", err);
+      continue;
+    }
     logError("apply %s failed: %s", groupNames[group], err);
     if (failed) ++*failed;
   }

@@ -126,9 +126,13 @@ static void compact(Engine *e) {
 
 static int clampedFloor(const Entry *en, const char *cur);
 
+int uclampEq(const char *path, const char *applied, const char *cur) {
+  return endsWith(path, "uclamp.min") && !strcmp(cur, "max") && atof(applied) >= 99.99;
+}
+
 static int settled(const Entry *en, char *cur, size_t n) {
   for (int i = 0; i < 5; i++) {
-    if (engReadVal(en->path, cur, n) >= 0 && (valEq(cur, en->applied) || clampedFloor(en, cur))) return 1;
+    if (engReadVal(en->path, cur, n) >= 0 && (valEq(cur, en->applied) || clampedFloor(en, cur) || uclampEq(en->path, en->applied, cur))) return 1;
     if (i < 4) usleep(20000);
   }
   return 0;

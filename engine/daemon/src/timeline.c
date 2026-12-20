@@ -21,6 +21,8 @@ static FrameAcc acc;
 static char game[pkgLen];
 static int64_t start, lastAt;
 static long long stall[3];
+static VmStat prevVm;
+static int64_t freezeLogAt;
 
 static double stallPct(const char *path, int k, double ms) {
   char buf[256];
@@ -40,11 +42,14 @@ void timelineStart(const char *pkg, int64_t now) {
   head = count = 0;
   start = lastAt = now;
   memset(stall, 0, sizeof stall);
+  memset(&prevVm, 0, sizeof prevVm);
+  freezeLogAt = 0;
   frameAccReset(&acc);
 }
 
 void timelineTick(const char *pkg, double temp, int64_t now) {
   Point pt;
+  VmStat vm;
   int got, first;
   double gap = (double)(now - lastAt), span, worst = 0;
   if (gap < stepMs) return;
@@ -53,8 +58,12 @@ void timelineTick(const char *pkg, double temp, int64_t now) {
   pt.cpu = stallPct("/proc/pressure/cpu", 0, gap);
   pt.mem = stallPct("/proc/pressure/memory", 1, gap);
   pt.io = stallPct("/proc/pressure/io", 2, gap);
+  vmRead(&vm);
   got = frameSource(pkg, &acc);
-  if (got < 0 || acc.n < 2) return;
+  if (got < 0 || acc.n < 2) {
+    prevVm = vm;
+    return;
+  }
   first = acc.n - 1 >= got;
   if (acc.n - first < 2) {
     acc.ts[0] = acc.ts[acc.n - 1];
@@ -70,6 +79,15 @@ void timelineTick(const char *pkg, double temp, int64_t now) {
   pt.fps = span > 0 ? (acc.n - 1 - first) / span : 0;
   pt.worst = worst;
   pt.temp = temp;
+  if (worst >= 500 && prevVm.ok && vm.ok && (!freezeLogAt || now - freezeLogAt >= 20000) && gap > 0) {
+    double sec = gap / 1000.0;
+    freezeLogAt = now;
+    logSuccess("freeze %.0f ms at %d:%02d | pressure cpu %.0f%% mem %.0f%% io %.0f%% | per second: swap %.0f pages, refault %.0f, major fault %.0f, direct scan %.0f, alloc stall %.0f",
+               worst, pt.sec / 60, pt.sec % 60, pt.cpu, pt.mem, pt.io, (double)(vm.pswpin + vm.pswpout - prevVm.pswpin - prevVm.pswpout) / sec,
+               (double)(vm.refault - prevVm.refault) / sec, (double)(vm.majfault - prevVm.majfault) / sec,
+               (double)(vm.pgscanDirect - prevVm.pgscanDirect) / sec, (double)(vm.allocstall - prevVm.allocstall) / sec);
+  }
+  prevVm = vm;
   pts[(head + count) % maxPoints] = pt;
   if (count < maxPoints) count++;
   else head = (head + 1) % maxPoints;
