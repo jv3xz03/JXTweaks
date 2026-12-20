@@ -14,7 +14,7 @@ By Jv3xz0
 #include <unistd.h>
 
 enum { maxMoved = 32, maxSkipped = 128, maxClose = 48, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
-enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, startAdjMin = 700, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12, maxCompact = 8 };
+enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, startAdjMin = 700, midCloseMb = 80, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12, maxCompact = 8 };
 static char closed[maxClosed][pkgLen];
 static int closes[maxClosed], nClosed;
 static int moved[maxMoved], nMoved, skipped[maxSkipped], nSkipped, boosted, oldNice;
@@ -268,7 +268,7 @@ static void sweep(const Ctx *c, int atStart, int force) {
     for (int i = 0; i < n && !seen; i++) seen = !strcmp(names[i], pkg);
     if (seen) continue;
     mb = rssMb(pid);
-    if (mb >= 0 && mb < minCloseMb) continue;
+    if (mb >= 0 && mb < (atStart ? minCloseMb : midCloseMb)) continue;
     for (at = 0; at < n && sizes[at] >= mb; at++) {}
     if (at >= maxClose) continue;
     if (n == maxClose) n--;

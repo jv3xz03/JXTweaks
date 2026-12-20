@@ -1,11 +1,2 @@
 com.facebook.orca
 com.facebook.katana
-com.discord
-org.telegram.messenger
-com.whatsapp
-com.google.android.apps.messaging
-com.android.mms
-com.google.android.dialer
-com.android.dialer
-com.android.incallui
-com.android.phone
