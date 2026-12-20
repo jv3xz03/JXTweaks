@@ -239,7 +239,7 @@ By Jv3xz0
     const model = info.model || dev.model;
     const kernelInfo = info.kernelInfo || '';
     const kernel = info.kernel || (kernelInfo.match(/Linux version ([^\s]+)/) || [])[1];
-    return '<div class="homeBanner"><img src="banner.png" alt="JX Tweaks character artwork"><div class="bannerDetails"><strong>JX Tweaks <span>(' + esc(info.moduleVersion || 'Unknown') + ')</span></strong><span class="bannerApplied">😋 Tweaks Applied</span></div></div>' + homeGroup('', [
+    return '<div class="homeBanner"><img src="banner.png" alt="JX Tweaks character artwork"><div class="bannerDetails"><strong>JX Tweaks <span>(' + esc(info.moduleVersion || 'Unknown') + ')</span></strong></div></div>' + homeGroup('', [
       ['Device', model], ['Kernel', kernel], ['Fingerprint', info.fingerprint],
       ['SoC', dev.socName || info.soc], ['Android SDK', info.sdk]
     ]) + '<a class="supportCard" href="https://t.me/jxmodules" target="_blank" rel="noopener noreferrer" aria-label="Support Me by joining us on Telegram">' +
