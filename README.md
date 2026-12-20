@@ -89,7 +89,7 @@ Apps listed in `notifList.txt` (copied to `/data/adb/jxtweaks` on install) are m
 ## Warnings
 
 - With Disable Thermal Throttling on, battery overcurrent protection is also stopped (only at 30% battery or more) and thermal zones switch to the `user_space` governor (or `step_wise` when the kernel lacks it) and CPU/GPU cooling states are released. JXDaemon applies no temperature back-off of its own below the 47 C battery cutoff, and the Android thermal status is held at none. Kernel and hardware emergency protection is not touched.
-- Background apps are closed only when free memory is low for the phone's RAM size. During a game this is rechecked at most every 60 seconds on low-RAM devices and every 120 seconds on other devices, at most 12 apps per game, only while memory is tight or pressure reaches 5% some / 1% full.
+- Background apps are closed only when free memory is low for the phone's RAM size. During a game this is rechecked at most every 60 seconds on low-RAM devices and every 120 seconds on other devices, at most 12 apps per game, and on low-RAM phones an app that was closed once is not closed again in the same game. When the kernel exposes per-app reclaim (`/proc/PID/reclaim`), the next largest cached apps are compacted instead of closed at game start, only while memory is tight or pressure reaches 5% some / 1% full.
 - You are responsible for what you change on your device. See [TOS.md](TOS.md).
 
 ## Known limitations

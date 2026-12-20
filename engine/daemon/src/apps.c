@@ -14,7 +14,7 @@ By Jv3xz0
 #include <unistd.h>
 
 enum { maxMoved = 32, maxSkipped = 128, maxClose = 48, maxClosed = 64, maxCloses = 3, namesLen = 240, listLen = 4096, procsLen = 8192 };
-enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12 };
+enum { moderateSomePct = 5, highSomePct = 10, reliefFullPct = 1, criticalFullPct = 10, cachedAdjMin = 900, appUidMin = 10000, minCloseMb = 30, maxProtected = 4, maxGameCloses = 12, maxCompact = 8 };
 static char closed[maxClosed][pkgLen];
 static int closes[maxClosed], nClosed;
 static int moved[maxMoved], nMoved, skipped[maxSkipped], nSkipped, boosted, oldNice;
@@ -210,15 +210,35 @@ static double rssMb(long pid) {
   return (double)rss * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
 }
 
+static int reclaimSupported(long pid) {
+  char path[40];
+  snprintf(path, sizeof path, "/proc/%ld/reclaim", pid);
+  return fsExists(path);
+}
+
+static void compactApps(long *pids, int n, double *sizes) {
+  char *av[maxCompact + 5] = { "sh", "-c", "for p; do echo all > /proc/$p/reclaim; sleep 1; done > /dev/null 2>&1 &", "sh" };
+  char arg[maxCompact][16];
+  double mb = 0;
+  for (int i = 0; i < n; i++) {
+    snprintf(arg[i], sizeof arg[i], "%ld", pids[i]);
+    av[4 + i] = arg[i];
+    mb += sizes[i];
+  }
+  av[4 + n] = NULL;
+  if (!shRunLow(av, 3000, NULL, 0)) logSuccess("compacted %d cached apps (%.0f MB resident) without closing them", n, mb);
+}
+
 static void sweep(const Ctx *c, int atStart, int force) {
   static char list[listLen], buf[procsLen], names[maxClose][pkgLen];
   static double sizes[maxClose];
+  static long pids[maxClose];
   char *av[maxClose + 5] = { "sh", "-c", "for p; do cmd activity kill \"$p\"; sleep 1; done > /dev/null 2>&1 &", "sh" };
   char *stop[] = { "am", "force-stop", "com.android.vending", NULL };
   char *p = buf, pkg[pkgLen];
   double avail = 0, total = 0;
   long pid;
-  int n = 0, cap, low;
+  int n = 0, cap, low, again, kill;
   if (!c->plan.cleanup) return;
   if (!force && !memoryTight(&avail, &total, atStart)) {
     if (total > 0) logSuccess("memory sufficient (%.0f of %.0f MB free): background apps left alone", avail, total);
@@ -233,6 +253,7 @@ static void sweep(const Ctx *c, int atStart, int force) {
   }
   low = total > 0 && total <= 4608;
   cap = atStart ? (low ? 6 : 12) : (low ? 3 : 6);
+  again = atStart ? maxCloses : (low ? 1 : maxCloses);
   if (!atStart && gameCloses >= maxGameCloses) return;
   if (!atStart && gameCloses + cap > maxGameCloses) cap = maxGameCloses - gameCloses;
   if (atStart) protectSystem();
@@ -243,27 +264,44 @@ static void sweep(const Ctx *c, int atStart, int force) {
     double mb;
     if (!cachedUser(pid)) continue;
     slot = closedSlot(pkg);
-    seen = listed(list, pkg) || isProtected(pkg) || !strcmp(pkg, c->ses.pkg) || (slot >= 0 && closes[slot] >= maxCloses);
+    seen = listed(list, pkg) || isProtected(pkg) || !strcmp(pkg, c->ses.pkg) || (slot >= 0 && closes[slot] >= again);
     for (int i = 0; i < n && !seen; i++) seen = !strcmp(names[i], pkg);
     if (seen) continue;
     mb = rssMb(pid);
     if (mb >= 0 && mb < minCloseMb) continue;
-    for (at = 0; at < n && at < cap && sizes[at] >= mb; at++) {}
-    if (at >= cap) continue;
-    if (n == cap) n--;
+    for (at = 0; at < n && sizes[at] >= mb; at++) {}
+    if (at >= maxClose) continue;
+    if (n == maxClose) n--;
     memmove(names[at + 1], names[at], (size_t)(n - at) * sizeof names[0]);
     memmove(sizes + at + 1, sizes + at, (size_t)(n - at) * sizeof sizes[0]);
+    memmove(pids + at + 1, pids + at, (size_t)(n - at) * sizeof pids[0]);
     snprintf(names[at], pkgLen, "%s", pkg);
     sizes[at] = mb;
+    pids[at] = pid;
     n++;
   }
-  for (int i = 0; i < n; i++) av[4 + i] = names[i];
-  av[4 + n] = NULL;
-  if (n && !shRunLow(av, 3000, NULL, 0)) {
-    logClosed(names, n, avail, total, force ? "high I/O pressure" : "low memory");
-    if (!atStart) gameCloses += n;
+  kill = n < cap ? n : cap;
+  for (int i = 0; i < kill; i++) av[4 + i] = names[i];
+  av[4 + kill] = NULL;
+  if (kill && !shRunLow(av, 3000, NULL, 0)) {
+    logClosed(names, kill, avail, total, force ? "high I/O pressure" : "low memory");
+    if (!atStart) gameCloses += kill;
   }
-  for (int i = 0; i < n; i++) countClose(names[i]);
+  for (int i = 0; i < kill; i++) countClose(names[i]);
+  if (atStart && low && n > kill) {
+    long keep[maxCompact];
+    double mbs[maxCompact];
+    int k = 0;
+    if (!reclaimSupported(pids[kill])) logSuccess("per-app reclaim is not supported by this kernel: cached apps are closed or left alone, never trimmed in place");
+    else {
+      for (int i = kill; i < n && k < maxCompact; i++)
+        if (sizes[i] >= minCloseMb) {
+          keep[k] = pids[i];
+          mbs[k++] = sizes[i];
+        }
+      if (k) compactApps(keep, k, mbs);
+    }
+  }
   if (atStart && !listed(list, "com.android.vending") && !shRun(stop, 3000, NULL, 0)) logSuccess("Play Store stopped for this game");
 }
 
@@ -275,7 +313,6 @@ int appsRelieve(const Ctx *c) {
   if (!c->plan.cleanup) return 0;
   lvl = memLevel();
   if (lvl >= 3 || !memoryTight(&avail, &total, 0)) return 0;
-  logSuccess("%s in game: closing newly cached background apps", lvl >= 2 ? "high memory pressure" : "low memory");
   sweep(c, 0, 0);
   return 1;
 }

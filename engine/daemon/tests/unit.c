@@ -1276,10 +1276,10 @@ static void testMemoryRelief(void) {
   testLogHas("closing 1 background apps");
   int closes = testLogCount("closing 1 background apps");
   appsRelieve(&c);
-  check(testLogCount("closing 1 background apps") == closes + 1, "restarted app is closed again");
+  check(testLogCount("closing 1 background apps") == closes, "restarted app is not closed again in game on low RAM");
   appsRelieve(&c);
   appsRelieve(&c);
-  check(testLogCount("closing 1 background apps") == closes + 2, "one app is closed three times at most");
+  check(testLogCount("closing 1 background apps") == closes, "respawning apps are not closed repeatedly");
   testLogHas("com.example.other");
   check(testLogCount("com.android.systemui") == 0, "system process with low oom_adj is left alone");
   put("/proc/pressure/memory", "some avg10=40.00 avg60=0 avg300=0 total=1\nfull avg10=20.00 avg60=0 avg300=0 total=1\n");
@@ -1725,6 +1725,50 @@ static void testGentleCleanup(void) {
   testLogHas("closing 2 background apps: com.example.big com.example.mid");
   check(testLogCount("launcher") == 0 && testLogCount("inputmethod") == 0, "home launcher and keyboard are never closed");
   check(testLogCount("com.example.small") == 0 && testLogCount("com.example.service") == 0, "tiny and in-use apps are left alone");
+  appsRelieve(&c);
+  check(testLogCount("closing 2 background apps") == 1, "an app closed once is not closed again in game on low RAM");
+  appsRelease();
+}
+
+static void compactSetup(int withNodes) {
+  char list[256] = "", rel[96];
+  simSetup(4, 0, 0);
+  c.plan.cleanup = 1;
+  stubScript("cmd", "#!/bin/sh\nexit 0\n");
+  stubScript("settings", "#!/bin/sh\nexit 0\n");
+  for (int i = 0; i < 9; i++) {
+    size_t at = strlen(list);
+    snprintf(list + at, sizeof list - at, "%s%d", i ? "\n" : "", 7000 + i);
+  }
+  put("/dev/cpuset/background/cgroup.procs", list);
+  for (int i = 0; i < 9; i++) {
+    snprintf(rel, sizeof rel, "/proc/%d/cmdline", 7000 + i);
+    putf(rel, "com.example.app%d", i);
+    snprintf(rel, sizeof rel, "/proc/%d/oom_score_adj", 7000 + i);
+    put(rel, "950");
+    snprintf(rel, sizeof rel, "/proc/%d/status", 7000 + i);
+    put(rel, "Name:\tx\nUid:\t10123\t10123\t10123\t10123\n");
+    snprintf(rel, sizeof rel, "/proc/%d/statm", 7000 + i);
+    putf(rel, "%d %d 0 0 0 0 0\n", (200 - i * 10) * 256, (200 - i * 10) * 256);
+    if (withNodes) {
+      snprintf(rel, sizeof rel, "/proc/%d/reclaim", 7000 + i);
+      put(rel, "");
+    }
+  }
+  put("/proc/meminfo", "MemTotal: 2000000 kB\nMemFree: 80000 kB\nMemAvailable: 300000 kB\nSwapTotal: 1000000 kB\nSwapFree: 500000 kB\n");
+  put("/proc/pressure/memory", "some avg10=7.00 avg60=0 avg300=0 total=0\nfull avg10=0.00 avg60=0 avg300=0 total=0\n");
+}
+
+static void testCompaction(void) {
+  compactSetup(1);
+  appsClean(&c);
+  testLogHas("closing 6 background apps");
+  testLogHas("compacted 3 cached apps");
+  appsRelease();
+  compactSetup(0);
+  appsClean(&c);
+  testLogHas("per-app reclaim is not supported by this kernel");
+  check(testLogCount("compacted") == 0, "no compaction without kernel support");
   appsRelease();
 }
 
@@ -1811,6 +1855,7 @@ int main(void) {
   testUclampMax();
   testThermalZones();
   testGentleCleanup();
+  testCompaction();
   testFrameBackoff();
   testRealKernel();
   printf("%d checks, %d failures\n", checks, fails);
