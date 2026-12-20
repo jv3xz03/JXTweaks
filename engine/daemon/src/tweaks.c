@@ -124,6 +124,33 @@ static int planUclamp(const Ctx *c, const Profile *pr, int probe, Wr *o, int max
   return addWr(o, 0, max, path, "%.2f", t);
 }
 
+static int gedDir(char *out, size_t sz) {
+  static char names[64][64];
+  int cnt = fsList("/sys/kernel", names, 64);
+  for (int i = 0; i < cnt; i++) {
+    char p[pathLen];
+    snprintf(out, sz, "/sys/kernel/%s/hal", names[i]);
+    snprintf(p, sizeof p, "%s/custom_boost_gpu_freq", out);
+    if (fsExists(p)) return 1;
+  }
+  return 0;
+}
+
+static int planGed(int probe, Wr *o, int n, int max) {
+  static const char *const nodes[] = { "custom_boost_gpu_freq", "custom_upbound_gpu_freq", NULL };
+  char dir[pathLen - 40], path[pathLen];
+  double levels, cur;
+  if (!gedDir(dir, sizeof dir)) return n;
+  snprintf(path, sizeof path, "%s/total_gpu_freq_level_count", dir);
+  if (fsReadNum(path, &levels) || levels < 1) return n;
+  for (int i = 0; nodes[i]; i++) {
+    snprintf(path, sizeof path, "%s/%s", dir, nodes[i]);
+    if (!writable(path) || fsReadNum(path, &cur) || (!probe && cur <= 0)) continue;
+    n = addWr(o, n, max, path, "%.0f", 0.0);
+  }
+  return n;
+}
+
 static int planGpuFloor(const Ctx *c, const Profile *pr, int probe, Wr *o, int max, char *why, size_t wn) {
   const Gpu *g = &c->gpu;
   char path[pathLen + 32], pmax[pathLen + 32], gov[pathLen + 32], govs[160], curGov[valLen];
@@ -145,6 +172,7 @@ static int planGpuFloor(const Ctx *c, const Profile *pr, int probe, Wr *o, int m
     snprintf(pmax, sizeof pmax, "%s/max_freq", g->dir);
     if ((probe || cmax < top) && writable(pmax)) n = addWr(o, n, max, pmax, "%.0f", top);
     if (probe || cmin < top) n = addWr(o, n, max, path, "%.0f", top);
+    n = planGed(probe, o, n, max);
     if (!n) setWhy(why, wn, "GPU already pinned at max");
     return n;
   }

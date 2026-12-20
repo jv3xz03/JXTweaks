@@ -341,6 +341,17 @@ static void logContext(Ctx *c) {
   if (fsRead("/sys/devices/system/cpu/online", on, sizeof on) <= 0) snprintf(on, sizeof on, "n/a");
   for (int i = 0; i < w->bgN && len < sizeof bg; i++)
     len += (size_t)snprintf(bg + len, sizeof bg - len, " %s %.0f%%", w->bg[i].comm, w->bg[i].cpuPct);
+  char gp[pathLen + 16], gov[valLen] = "n/a", lo[valLen] = "n/a", hi[valLen] = "n/a";
+  if (c->gpu.ok) {
+    snprintf(gp, sizeof gp, "%s/governor", c->gpu.dir);
+    if (fsRead(gp, gov, sizeof gov) <= 0) snprintf(gov, sizeof gov, "n/a");
+    snprintf(gp, sizeof gp, "%s/min_freq", c->gpu.dir);
+    if (fsRead(gp, lo, sizeof lo) <= 0) snprintf(lo, sizeof lo, "n/a");
+    snprintf(gp, sizeof gp, "%s/max_freq", c->gpu.dir);
+    if (fsRead(gp, hi, sizeof hi) <= 0) snprintf(hi, sizeof hi, "n/a");
+    logSuccess("gpu pin: governor %s, min %s, max %s, table top %lld, table steps %d", gov, lo, hi,
+               c->gpu.nFreq ? c->gpu.freqs[c->gpu.nFreq - 1] : 0LL, c->gpu.nFreq);
+  }
   logSuccess("context: cores online %s | top background%s | gpu load from %s%s, clock %lld MHz from %s", on, bg,
              c->gpu.utilPath[0] ? c->gpu.utilPath : "none", c->gpu.live ? "" : " (never above 0)",
              hz > 0 ? hz / 1000000 : -1LL, c->gpu.freqPath[0] ? c->gpu.freqPath : "none");

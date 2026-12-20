@@ -1650,6 +1650,14 @@ static void testHardwareLimits(void) {
   n = twPlan(&c, gGpuFloor, &c.plan.prof[1], ~0u, w, maxWrites, why, sizeof why);
   check(hasWrite(w, n, "/governor", "performance") && hasWrite(w, n, "/max_freq", "680000000") && hasWrite(w, n, "/min_freq", "680000000"),
         "gpu performance sets governor and pins to the table top");
+  put("/sys/kernel/ged/hal/total_gpu_freq_level_count", "10");
+  put("/sys/kernel/ged/hal/custom_boost_gpu_freq", "9");
+  put("/sys/kernel/ged/hal/custom_upbound_gpu_freq", "0");
+  n = twPlan(&c, gGpuFloor, &c.plan.prof[1], ~0u, w, maxWrites, why, sizeof why);
+  check(hasWrite(w, n, "custom_boost_gpu_freq", "0") && !hasWrite(w, n, "custom_upbound_gpu_freq", NULL),
+        "vendor gpu boost node is raised to the top level only when it is below it");
+  n = twPlan(&c, gGpuFloor, &c.plan.prof[0], ~0u, w, maxWrites, why, sizeof why);
+  check(!hasWrite(w, n, "custom_boost_gpu_freq", NULL), "balanced leaves the vendor gpu boost node alone");
 }
 
 static void testUclampMax(void) {
