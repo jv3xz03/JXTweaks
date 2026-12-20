@@ -35,7 +35,7 @@ Only use that link, or a zip you built yourself from this repository.
   - Works without Apply Tweaks.
 - Per-game Lock Refresh Rate. The dropdown lists only the rates the panel reports. The lock is held while the game runs and the original setting is restored afterwards. Some phones use their own refresh rate control and ignore the lock. JX Tweaks reports it when the display does not follow.
 - Match timeline sampling every 2 seconds. Can be turned off.
-- Installer conflict check. A module that runs in the background and rewrites the same kernel settings is named, with the reason. Vol Up continues and uninstalls it (removed at reboot). Vol Down continues and keeps it. With no key press, the 20 second prompt times out, continues, and uninstalls the conflicting module.
+- Anti Conflict. While a game runs, every value JX Tweaks sets is locked read-only and watched. If another module rewrites it, JX Tweaks puts it back within milliseconds. Modules that tune the same CPU, GPU, memory or I/O values may not work during a game.
 
 Tweak groups: CPU floor, CPU rate, top-app uclamp, GPU floor, memory reclaim, memory swap, I/O read-ahead, I/O scheduler and SoC tuning. Groups the device does not support are skipped automatically.
 

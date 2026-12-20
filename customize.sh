@@ -73,57 +73,9 @@ else
   ui_print "- Not booted: hardware checks skipped"
   checkResult="hardware checks skipped (recovery install)"
 fi
-conflictLog=
-modulesDir=${JX_MODULES:-/data/adb/modules}
-if [ "$BOOTMODE" = "true" ] || [ -n "$JX_MODULES" ]; then
-  . "$MODPATH/engine/jxconflicts.sh"
-  conflictFile="$dataDir/conflicts.tmp"
-  ui_print "- Conflict check: detecting conflicting modules..."
-  conflictStart=$(date +%s)
-  jxFindConflicts "$modulesDir" "$conflictFile"
-  ui_print "- Conflict check: checked $jxScanned installed module(s) in $(($(date +%s) - conflictStart))s"
-  if [ -s "$conflictFile" ]; then
-    conflictIds=$(cut -d'|' -f1 "$conflictFile" | tr '\n' ' ')
-    ui_print "- Conflict check: found modules that may fight with JX Tweaks"
-    while IFS='|' read -r cId cName cCats; do
-      ui_print "  * $cName ($cId)"
-      ui_print "    Why: it keeps running in the background and rewrites $(jxCatText "$cCats")."
-    done < "$conflictFile"
-    ui_print "- JX Tweaks sets the same values while a game runs, then restores the originals."
-    ui_print "  Two tuners overwriting each other cause unstable clocks, failed tweak tests and wrong restores."
-    ui_print "- Vol Up   = continue and uninstall the module(s) above (removed at reboot)"
-    ui_print "- Vol Down = continue and keep them"
-    ui_print "- No key in ${JX_KEY_TIMEOUT:-20}s continues and uninstalls them"
-    key=$(jxWaitKey "${JX_KEY_TIMEOUT:-20}")
-    case $key in
-      down)
-        ui_print "- Keeping the conflicting module(s)"
-        conflictLog="conflict check: kept$(printf ' %s' $conflictIds) by choice"
-        ;;
-      up)
-        while IFS='|' read -r cId cName cCats; do
-          : > "$modulesDir/$cId/remove"
-          ui_print "- $cName will be removed at the next reboot"
-        done < "$conflictFile"
-        conflictLog="conflict check: removing$(printf ' %s' $conflictIds) at reboot by choice"
-        ;;
-      *)
-        while IFS='|' read -r cId cName cCats; do
-          : > "$modulesDir/$cId/remove"
-          ui_print "- $cName will be removed at the next reboot"
-        done < "$conflictFile"
-        ui_print "- No key pressed: uninstalling the conflicting module(s)"
-        conflictLog="conflict check: removing$(printf ' %s' $conflictIds) at reboot, no key pressed"
-        ;;
-    esac
-  else
-    ui_print "- Conflict check: no conflicting modules found"
-    conflictLog="conflict check: no conflicting modules"
-  fi
-  rm -f "$conflictFile" "$conflictFile.work"
-else
-  conflictLog="conflict check skipped (recovery install)"
-fi
+ui_print "- Anti Conflict: built in"
+ui_print "  Every value JX Tweaks sets during a game is locked and rewritten instantly if another module changes it."
+ui_print "  Modules that tune the same CPU, GPU, memory or I/O values may not work while a game runs."
 mv "$daemonBinary" "$MODPATH/engine/jxdaemon"
 rm -rf "$MODPATH/engine/bin"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
@@ -144,5 +96,5 @@ fi
 rm -f "$dataDir/daemon.out"
 : > "$dataDir/jx.log"
 logLine S "$checkResult"
-[ -z "$conflictLog" ] || logLine S "$conflictLog"
+logLine S "anti conflict built in"
 logLine S "$installKind $version complete, reboot to activate"

@@ -302,7 +302,9 @@ int engReassert(Engine *e) {
   for (int i = 0; i < e->n; i++) {
     const Entry *en = &e->e[i];
     char cur[valLen];
-    if (!en->active || en->blind || isThermal(en->path) || engReadVal(en->path, cur, sizeof cur) < 0 || valEq(cur, en->applied)) continue;
+    if (!en->active || en->blind || isThermal(en->path)) continue;
+    if (en->mode >= 0 && (fsMode(en->path) & 0222) > 0) lockNode(en);
+    if (engReadVal(en->path, cur, sizeof cur) < 0 || valEq(cur, en->applied) || clampedFloor(en, cur) || uclampEq(en->path, en->applied, cur)) continue;
     if (!valWrite(en->path, en->applied)) n++;
     lockNode(en);
   }

@@ -65,6 +65,7 @@ void jNum(Json *j, const char *key, double v, int dec);
 void jBool(Json *j, const char *key, int v);
 
 int shRun(char *const argv[], int timeoutMs, char *out, size_t n);
+void notifyPost(const char *what, const char *pkg);
 const char *cpusetDir(void);
 int shRunLow(char *const argv[], int timeoutMs, char *out, size_t n);
 int propGet(const char *key, char *out, size_t n);
@@ -242,6 +243,10 @@ int uclampEq(const char *path, const char *applied, const char *cur);
 int engRevertGroup(Engine *e, int group);
 int engRevertAll(Engine *e);
 int engReassert(Engine *e);
+int engReassert(Engine *e);
+int guardFd(void);
+void guardSync(const Engine *e);
+void guardDrain(void);
 int engBlindCount(const Engine *e);
 int engRecover(Engine *e);
 int engActiveCount(const Engine *e);

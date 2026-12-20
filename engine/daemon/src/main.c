@@ -473,13 +473,25 @@ static int cmdDaemon(Ctx *c) {
   if (lfd < 0) { logError("IPC socket failed: %s", strerror(errno)); return 5; }
   logSuccess("daemon started %s (%s %s, %d clusters)", jxVersion, socVendorName(c->dev.soc), c->dev.socName, c->topo.nPol);
   {
-    int64_t next = nowMs();
+    int64_t next = nowMs(), guardAt = 0;
+    enum { guardGapMs = 100 };
     while (!stopFlag) {
       int64_t now = nowMs();
       int wait = next > now ? (int)(next - now) : 0;
-      struct pollfd pf = { lfd, POLLIN, 0 };
+      struct pollfd pf[2] = { { lfd, POLLIN, 0 }, { -1, POLLIN, 0 } };
+      guardSync(&c->eng);
+      if (now >= guardAt) pf[1].fd = guardFd();
+      else if (wait > guardGapMs) wait = guardGapMs;
       if (wait > 1000) wait = 1000;
-      if (poll(&pf, 1, wait) > 0 && (pf.revents & POLLIN)) ipcServeOne(lfd, handle, c);
+      if (poll(pf, 2, wait) > 0) {
+        if (pf[0].revents & POLLIN) ipcServeOne(lfd, handle, c);
+        if (pf[1].revents & POLLIN) {
+          guardDrain();
+          if (c->ses.active) c->ses.overrides += engReassert(&c->eng);
+          guardDrain();
+          guardAt = nowMs() + guardGapMs;
+        }
+      }
       if (stopFlag) break;
       now = nowMs();
       if (now >= next) {

@@ -128,6 +128,7 @@ static void sesStart(Ctx *c, const FgApp *app, int64_t now) {
   if (!c->hasSf) c->hasSf = frameProbe();
   timelineStart(s->pkg, nowMs());
   logSuccess("game detected: %s (pid %d, profile %s)", app->pkg, app->pid, g->profile);
+  notifyPost(!g->tweaks || c->plan.loaded ? "Tweaks applied" : "Tweaks unavailable, no profile", app->pkg);
   if (g->dnd) dndApply(&c->eng);
   if (g->thermal) thermalOn(c);
   if (!g->tweaks) { s->ph = phSteady; s->ver = vsNone; return; }
@@ -177,6 +178,7 @@ void sesStop(Ctx *c, const char *why) {
   if (left) logError("restore incomplete after %s: %d entries remain, retrying while idle", s->pkg, left);
   else if (blind) logSuccess("game exit (%s): readable controls restored, %d write-only controls released without readback", why, blind);
   else logSuccess("game exit (%s): all changes restored", why);
+  notifyPost(left ? "Restore incomplete" : "Tweaks restored", s->pkg);
   if (s->overrides) logSuccess("system changed tweaked values during the game: %d rewrites", s->overrides);
   s->overrides = 0;
   appsRelease();
@@ -536,9 +538,9 @@ static void step(Ctx *c, int64_t now) {
   cutoffCheck(c);
   guard(c);
   if (s->lockout && s->cfg.tweaks && c->plan.loaded && now - s->lockAt >= cooldownMs && cooled(c)) resume(c, now);
+  s->overrides += engReassert(&c->eng);
   if (now - s->checkAt >= checkMs) {
     s->checkAt = now;
-    s->overrides += engReassert(&c->eng);
     if (!s->miss) {
       thermalHold(c);
       sampleGameMemory(s);
