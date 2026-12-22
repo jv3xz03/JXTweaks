@@ -15,6 +15,8 @@ import zipfile
 here = os.path.dirname(os.path.abspath(__file__))
 project = os.path.abspath(os.path.join(here, "..", "..", ".."))
 tmp = tempfile.mkdtemp(prefix="jxpkg.")
+version = [l.split("=", 1)[1].strip() for l in open(project + "/module.prop") if l.startswith("version=")][0]
+zipName = "JXTweaks-" + version + ".zip"
 fails = 0
 checks = 0
 
@@ -56,8 +58,32 @@ try:
     ndk = tmp + "/ndk"
     tools = ndk + "/toolchains/llvm/prebuilt/" + tag + "/bin"
     for name in ("aarch64-linux-android24-clang", "armv7a-linux-androideabi24-clang"):
-        script(tools + "/" + name, 'exec gcc "$@"\n')
-    script(tools + "/llvm-strip", 'exec strip "$@"\n')
+        script(tools + "/" + name, "exit 0\n")
+    stub = tmp + "/stub"
+    script(stub + "/cargo", r'''out=$CARGO_TARGET_DIR; t=aarch64-linux-android
+while [ $# -gt 0 ]; do [ "$1" = --target ] && { t=$2; out=$out/$2; }; shift; done
+[ "$t" = "$FAIL_TRIPLE" ] && exit 1
+case $t in
+  aarch64-*) c=002; m=267 ;;
+  armv7-*) c=001; m=050 ;;
+  i686-*) c=001; m=003 ;;
+  x86_64-*) c=002; m=076 ;;
+  riscv64-*) c=002; m=363 ;;
+esac
+mkdir -p "$out/release"
+printf "\\177ELF\\$c\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\003\\000\\$m\\000" > "$out/release/jxdaemon"
+''')
+    script(stub + "/rustc", r'''case "$*" in
+  -vV) echo "host: aarch64-linux-android" ;;
+  --print*) case " $STD_TRIPLES " in *" $4 "*) echo "$STUB_LIB" ;; *) echo /none ;; esac ;;
+esac
+''')
+    os.makedirs(tmp + "/lib")
+    open(tmp + "/lib/libstd-0.rlib", "w").close()
+    script(stub + "/getprop", '[ "$1" = ro.product.cpu.abilist ] && echo "$ABILIST"\n')
+    os.environ.update(STUB_LIB=tmp + "/lib", STD_TRIPLES="", FAIL_TRIPLE="", ABILIST="")
+    os.environ["PATH"] = stub + ":" + os.environ["PATH"]
+    os.environ.pop("CARGO_TARGET_DIR", None)
 
     a = copy("a")
     with open(a + "/banner.png", "wb") as f:
@@ -70,7 +96,7 @@ try:
     check(r.returncode == 2 and "usage" in r.stderr, "usage shown for unknown target")
 
     r = build(a, "package", ANDROID_NDK_HOME=ndk)
-    out = a + "/JXTweaks-V1.zip"
+    out = a + "/" + zipName
     check(r.returncode == 0 and os.path.isfile(out), "package builds both ABIs and creates the zip: " + r.stderr)
     names = zipfile.ZipFile(out).namelist()
     required = ["module.prop", "customize.sh", "service.sh", "uninstall.sh", "LICENSE", "META-INF/com/google/android/update-binary",
@@ -79,7 +105,7 @@ try:
                 "engine/profiles/unisoc.conf", "engine/bin/arm64-v8a/jxdaemon", "engine/bin/armeabi-v7a/jxdaemon"]
     check("banner.png" in names, "banner is packaged when present")
     check(all(n in names for n in required), "flashable zip has every runtime file: " + str([n for n in required if n not in names]))
-    bad = [n for n in names if n.endswith((".c", ".h", ".py", ".js") ) and not n.startswith("webroot/")]
+    bad = [n for n in names if n.endswith((".c", ".h", ".rs", ".py", ".js") ) and not n.startswith("webroot/")]
     bad += [n for n in names if n.startswith(("engine/daemon", ".github")) or n.endswith(("Makefile", "build.sh", "README.md"))]
     check(not bad, "no source, tests or build files inside the zip: " + str(bad))
 
@@ -87,27 +113,45 @@ try:
     subprocess.run(["unzip", "-q", out, "-d", inst], check=True)
     r = install(inst, "arm64")
     check(r.returncode == 0 and os.path.isfile(inst + "/engine/jxdaemon") and not os.path.exists(inst + "/engine/bin"), "installer keeps only the daemon for this ABI")
-    check(subprocess.run([inst + "/engine/jxdaemon", "version"], capture_output=True, text=True).stdout.strip() == "V1", "installed daemon runs and reports V1")
-
-    c = copy("c")
-    with open(c + "/module.prop") as f:
-        prop = f.read()
-    with open(c + "/module.prop", "w") as f:
-        f.write(prop.replace("version=V1", "version=V2"))
-    r = build(c, "daemon", ANDROID_NDK_HOME=ndk)
-    check(r.returncode == 1 and "does not match" in r.stderr, "version mismatch between module.prop and daemon is refused")
+    def machine(path):
+        with open(path, "rb") as f:
+            return f.read(20)[18]
 
     d = copy("d")
-    r = build(d, "native", JX_ABI="arm64-v8a", CC="gcc")
-    check(r.returncode == 0 and os.path.isfile(d + "/engine/bin/arm64-v8a/jxdaemon"), "native build on this machine: " + r.stderr)
-    r = build(d, "native", JX_ABI="arm64-v8a", CC="no-such-compiler")
-    check(r.returncode == 1 and "not found" in r.stderr, "native build explains a missing compiler")
+    r = build(d, "native")
+    check(r.returncode == 0 and "built: arm64-v8a\n" in r.stdout and "skipped: armeabi-v7a riscv64 x86 x86_64" in r.stdout, "only the host ABI without cross std: " + r.stdout + r.stderr)
+    everyStd = "armv7-linux-androideabi i686-linux-android x86_64-linux-android"
+    r = build(d, "native", STD_TRIPLES=everyStd, FAIL_TRIPLE="i686-linux-android")
+    check(r.returncode == 0 and "built: arm64-v8a armeabi-v7a x86_64\n" in r.stdout and "failed: x86\n" in r.stdout, "one failed ABI does not stop the rest: " + r.stdout + r.stderr)
+    check(not os.path.exists(d + "/engine/bin/x86"), "failed ABI leaves no binary")
+    r = build(d, "native", FAIL_TRIPLE="aarch64-linux-android", STD_TRIPLES=everyStd)
+    check(r.returncode == 1 and not os.path.exists(d + "/engine/bin/arm64-v8a"), "host compile failure is an error, no stale binary")
+    r = build(d, "native", PATH="/usr/bin:/bin")
+    check(r.returncode == 1 and "cargo not found" in r.stderr, "native build explains a missing cargo")
+    build(d, "native", STD_TRIPLES=everyStd)
+    check(r.returncode == 1 and "cargo not found" in r.stderr, "native build explains a missing cargo")
     r = build(d, "package")
-    names = zipfile.ZipFile(d + "/JXTweaks-V1.zip").namelist()
-    check(r.returncode == 0 and "engine/bin/arm64-v8a/jxdaemon" in names and "engine/bin/armeabi-v7a/jxdaemon" not in names, "single ABI package from a native build")
-    inst2 = tmp + "/inst2"
-    subprocess.run(["unzip", "-q", d + "/JXTweaks-V1.zip", "-d", inst2], check=True)
-    r = install(inst2, "arm")
+    names = zipfile.ZipFile(d + "/" + zipName).namelist()
+    check(r.returncode == 0 and sorted(n for n in names if n.startswith("engine/bin/")) == ["engine/bin/%s/jxdaemon" % a for a in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")], "package holds exactly the built ABIs")
+    for n, (abis, arch, want) in enumerate((("x86_64,x86,arm64-v8a", "x64", 62), ("x86,armeabi-v7a", "x86", 3), ("", "arm", 40), ("riscv64,arm64-v8a", "riscv64", 183))):
+        dst = tmp + "/abi%d" % n
+        subprocess.run(["unzip", "-q", d + "/" + zipName, "-d", dst], check=True)
+        os.environ["ABILIST"] = abis
+        r = install(dst, arch)
+        check(r.returncode == 0 and machine(dst + "/engine/jxdaemon") == want, "installer picks by ABI order for '%s': %s" % (abis or arch, r.stdout))
+    os.environ["ABILIST"] = "riscv64"
+    bad = tmp + "/bad"
+    subprocess.run(["unzip", "-q", d + "/" + zipName, "-d", bad], check=True)
+    r = install(bad, "riscv64")
+    check(r.returncode == 1 and "missing" in r.stdout, "installer refuses an ABI that was not built")
+    os.makedirs(bad + "/engine/bin/riscv64")
+    shutil.copy(bad + "/engine/bin/x86/jxdaemon", bad + "/engine/bin/riscv64/jxdaemon")
+    r = install(bad, "riscv64")
+    check(r.returncode == 1 and "No JXDaemon binary" in r.stdout, "installer refuses a mislabeled binary")
+    os.makedirs(d + "/engine/bin/riscv64")
+    shutil.copy(d + "/engine/bin/x86/jxdaemon", d + "/engine/bin/riscv64/jxdaemon")
+    r = build(d, "package")
+    check(r.returncode == 1 and "not a riscv64 ELF" in r.stderr, "package refuses a mislabeled binary")
     check(r.returncode == 1 and "missing" in r.stdout, "installer refuses an ABI that was not built")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

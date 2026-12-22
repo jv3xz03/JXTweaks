@@ -6,7 +6,8 @@
 #
 # Env: RF_DIR state dir, RF_MODEL multi|single|fail, RF_FMT new|old (fps= or refreshRate=),
 #      RF_IGNORE=1 (panel ignores the settings, like OEM controlled rates),
-#      RF_NOGET, RF_PUTFAIL (put silently ignored).
+#      RF_NOGET, RF_PUTFAIL (put silently ignored), RF_NOISE (warning line before a value),
+#      RF_LAG=N (a written value shows up only after N reads).
 
 name=${0##*/}
 mkdir -p "$RF_DIR/s"
@@ -18,9 +19,24 @@ if [ "$name" = settings ]; then
   case $op in
     get)
       [ -n "$RF_NOGET" ] && exit 1
+      [ -n "$RF_NOISE" ] && echo "WARNING: settings service attached late"
+      if [ -f "$RF_DIR/s/$key.late" ]; then
+        left=$(cat "$RF_DIR/s/$key.late")
+        if [ "$left" -gt 0 ]; then
+          echo $((left - 1)) > "$RF_DIR/s/$key.late"
+        else
+          mv "$RF_DIR/s/$key.new" "$RF_DIR/s/$key"
+          rm -f "$RF_DIR/s/$key.late"
+        fi
+      fi
       if [ -f "$RF_DIR/s/$key" ]; then cat "$RF_DIR/s/$key"; echo; else echo null; fi ;;
     put)
       [ -n "$RF_PUTFAIL" ] && exit 0
+      if [ -n "$RF_LAG" ]; then
+        printf '%s' "$4" > "$RF_DIR/s/$key.new"
+        echo "$RF_LAG" > "$RF_DIR/s/$key.late"
+        exit 0
+      fi
       printf '%s' "$4" > "$RF_DIR/s/$key" ;;
     delete)
       [ -n "$RF_PUTFAIL" ] && exit 0

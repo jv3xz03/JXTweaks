@@ -4,9 +4,15 @@
 
 # JX Tweaks
 
-A root module for Android (KernelSU, APatch, Magisk) that tunes a game only while it runs, only where measurements show a bottleneck, and restores everything when the game exits.
+A root module for Android (KernelSU, APatch, Magisk) that tunes your phone while a game runs and restores the changes when the game exits.
 
-Version: V1.3. Author: Jv3xz0.
+Version: **V1.4**. Author: **Jv3xz0**.
+
+## What's new in V1.4
+
+- JXDaemon is rewritten in Rust (previously C).
+- New Cargo based build through `engine/build.sh`, on a PC or directly in Termux.
+- Disable Thermal Throttling now has no temperature cutoff for the whole game session. Read the [warning](#thermal-warning) before using it.
 
 ## Download
 
@@ -14,131 +20,204 @@ Latest release: **https://jxpanel.vercel.app/files/jx-tweaks/latest**
 
 Only use that link, or a zip you built yourself from this repository.
 
-## How it works
+## Installation
 
-1. Nothing is applied at boot. JXDaemon starts after Android reports boot completed.
-2. The daemon watches the top-app cgroup. Only apps marked in the Games tab count as games.
-3. When a marked game starts, it measures a baseline: frame pacing from SurfaceFlinger, per-core load and clocks, GPU load, pressure stall data, storage latency, interrupts and thread placement.
-4. It names the bottleneck and tests one matching tweak at a time. A tweak stays only if frame times measurably improve. Neutral or worse results are reverted immediately.
-5. Every write is journaled before it happens and checked afterwards. On game exit, crash, restart or thermal limit, the journal is replayed. Values that Android or another service changed in the meantime are left alone.
+1. Flash the zip as a module in KernelSU, APatch or Magisk.
+2. Reboot.
+3. Open the module WebUI and set up your games in the **Games** tab.
 
-## Features
-
-- Two profiles per game, Balanced and Performance. Both apply the same tunes at game start. Performance pins CPU and GPU clocks to maximum and sets the performance governor. Balanced sets CPU floors to 60% and keeps the stock CPU governor.
-- Pressure manager watches memory and I/O pressure during a game. It closes only cached background apps, largest first and a few at a time, leaves the game, home launcher and keyboard alone, and backs off under critical memory pressure.
-- WebUI with live readings, per-game settings, an analysis view and a Success/Error log.
-- Per-game Disable Thermal Throttling and Do Not Disturb switches.
-- Per-game Enable Downscaling, from 0.10x to 1.00x in 0.05 steps, through Android's GameManager.
-  - Applied at game start. The game restarts once.
-  - Restored to 1.00x when the game exits, the daemon stops, or after a crash.
-  - The device decides the accepted range. Stock Android accepts 0.30x to 0.90x on Android 13 and newer. Android 12 cannot be verified and is reported as unsupported.
-  - Works without Apply Tweaks.
-- Per-game Lock Refresh Rate. The dropdown lists only the rates the panel reports. The lock is held while the game runs and the original setting is restored afterwards. Some phones use their own refresh rate control and ignore the lock. JX Tweaks reports it when the display does not follow.
-- Match timeline sampling every 2 seconds. Can be turned off.
-- Anti Conflict. While a game runs, every value JX Tweaks sets is locked read-only and watched. If another module rewrites it, JX Tweaks puts it back within milliseconds. Modules that tune the same CPU, GPU, memory or I/O values may not work during a game.
-
-Tweak groups: CPU floor, CPU rate, top-app uclamp, GPU floor, memory reclaim, memory swap, I/O read-ahead, I/O scheduler and SoC tuning. Groups the device does not support are skipped automatically.
+Module id: `jxtweaks`. Data and logs live in `/data/adb/jxtweaks`. Uninstalling stops the daemon, restores changed values and removes that folder.
 
 ## Requirements
-
-Derived from `customize.sh`, `module.prop`, `update-binary` and the daemon source.
 
 | Item | Requirement |
 | --- | --- |
 | Android | 8.0 or newer (API 26) |
 | Root | KernelSU, APatch, or Magisk 20.4 or newer |
-| Architecture | arm64 or arm. The bundled binary is arm64-v8a. The installer tests each bundled ABI and uses the first that runs. Phones with 32-bit Android need an armeabi-v7a binary built on the phone |
-| Kernel | `/proc/stat`, `/proc/meminfo` and cpufreq policies exposed |
-| Android tools | `getprop`, `pm`, `cmd`, `dumpsys`, `settings` |
+| Architecture | arm64-v8a, armeabi-v7a, riscv64, x86 or x86_64, if the zip has that binary. The installer follows the device ABI order |
+| Kernel | `/proc/stat`, `/proc/meminfo` and cpufreq controls exposed |
 | WebUI | KernelSU or APatch manager, or a Magisk WebUI host such as MMRL or WebUI X |
 
-SoC detection covers Qualcomm, MediaTek, Unisoc, Exynos, Tensor and Kirin. SoC-specific tuning exists for Qualcomm, MediaTek, Exynos, Tensor and Unisoc. The installer runs a compatibility check and skips unsupported optional tweaks.
+SoC detection covers Qualcomm, MediaTek, Unisoc, Exynos, Tensor and Kirin. SoC specific tuning exists for all of them except Kirin. Unsupported tweaks are skipped. This reflects what the code handles, not a list of tested devices.
 
-This table reflects what the code supports. It does not mean every device has been tested.
+## How it works
 
-## Installation
+1. Nothing is applied during boot. JXDaemon starts after Android finishes booting.
+2. Only apps you enable in the Games tab count as games.
+3. When a game starts, background apps are closed (see [Start cleanup](#start-cleanup)) and its profile is applied right away.
+4. About 3 minutes later, JXDaemon measures frame pacing and system load for a short window and logs the result.
+5. When the game exits, the original values are restored.
 
-1. Download the zip from the link above.
-2. Flash it as a module in KernelSU, APatch or Magisk.
-3. Reboot.
-4. Open the module WebUI and mark your games in the Games tab.
+With `adaptive=1`, the Balanced profile instead measures a baseline first, tests one tweak at a time, and keeps only the tweaks that improve frame times.
 
-Module id: `jxtweaks`. State lives in `/data/adb/jxtweaks`. Uninstalling stops the daemon, restores changed values and removes that folder.
+A brief exit does not end the session. Pressing Back by mistake, a permission dialog, an overlay or turning the screen off keeps it running.
 
-## Usage
+### Restore safety
+
+- Every change is recorded in a journal before it is written.
+- The journal is replayed on game exit, daemon stop, or recovery after a crash.
+- Values that Android or another service changed in the meantime are left alone.
+
+### Anti Conflict
+
+While a game runs, the values set by JX Tweaks are locked and watched. If another module rewrites one, it is put back. Modules that tune the same CPU, GPU, memory or I/O values may not work during a game.
+
+### Start cleanup
+
+At the start of every game session, JX Tweaks closes cached apps, the Play Store and every other running third party app. The game, the keyboard and the home launcher are kept. Notifications from closed apps can arrive late. There is no switch for this.
+
+## Profiles
+
+| | Balanced | Performance |
+| --- | --- | --- |
+| CPU clocks | Minimum raised to about 60% | Held at maximum |
+| CPU governor | Stock | `performance` |
+| GPU clocks | Minimum raised to about 60% | Held at maximum |
+| Top app uclamp | 40 | 100 |
+
+The device or its vendor services can still cap clocks. The log reports whether the Performance lock holds.
+
+Tweak groups: CPU floor, CPU rate, top app uclamp, GPU floor, memory reclaim, memory swap, I/O read ahead, I/O scheduler and SoC tuning.
+
+## WebUI
 
 - **Home**: live device readings and daemon status.
-- **Games**: mark games, pick Balanced or Performance, toggle per-game options.
-- **Debug**: bottleneck analysis and the Success/Error log, with filter, copy and refresh.
+- **Games**: per app switches and profile.
+  - Apply Tweaks
+  - Turn on DND. Left alone if DND is already on.
+  - Disable Thermal Throttling
+  - Enable Downscaling, through Android GameManager. The device decides which values it accepts. The game is closed once, so reopen it within 90 seconds. Not supported on Android 12.
+  - Lock Refresh Rate, limited to the rates your panel reports. Some phones ignore it.
+- **Debug**: frame pacing, match timeline, bottlenecks, scheduling and interrupts, memory and storage pressure, unsupported tweaks, and the Success/Error log with copy and refresh.
 
-Tweaks are restored about 8 seconds after you leave the game, so a quick app switch does not trigger a full reapply.
+## Thermal warning
+
+**Disable Thermal Throttling removes every JX Tweaks temperature limit until the game exits.**
+
+- There is no CPU, GPU or battery cutoff and no back off, even if a temperature cannot be read.
+- Thermal services are stopped, thermal zones are bypassed or disabled, CPU and GPU cooling states are held at 0, and the Android thermal status is held at none.
+- On MediaTek, battery overcurrent and low battery throttling are also stopped, at any charge level.
+- A disabled zone can lose its kernel critical temperature shutdown.
+- Overheating can swell or ignite the battery and damage the phone. Do not play while charging.
+
+Stock thermal control returns on game exit, daemon stop or restart, or when you turn the switch off.
+
+With the switch off, JX Tweaks restores its tweaks near its own limits: CPU and GPU 90 C and battery 44 C, or 85 C, 85 C and 43 C on MediaTek and Unisoc.
 
 ## Configuration
 
-Defaults live in `engine/profiles/common.conf`. JXProfiler writes the active profile to `/data/adb/jxtweaks/active.conf`.
+Settings live in `engine/profiles` inside `/data/adb/modules/jxtweaks`. `common.conf` holds the defaults, and `mediatek.conf` or `unisoc.conf` override them on those chipsets.
 
-| Key | Effect |
-| --- | --- |
-| `timeline=0` | Turns off match timeline sampling |
-| `priority=0` | Turns off game process priority boost (`nice -10` and best-effort high I/O priority) |
-| `adaptive=1` | Enables measured trials. Without it, saved Max profiles load as Performance |
-| `verify.allowUnverified=1` | Allows applying tweaks when no frame data is available |
+`/data/adb/jxtweaks/active.conf` is generated from these files at every boot, so do not edit it. A module update replaces the profile files.
 
-Apps listed in `notifList.txt` (copied to `/data/adb/jxtweaks` on install) are moved to the foreground cpuset while a game runs. Background cpusets are limited to two little cores during a game.
+| Key | Default | Effect |
+| --- | --- | --- |
+| `adaptive` | `0` | `1` enables measured trials for Balanced |
+| `cleanup` | `0` | `1` lets the memory pressure manager trim and close cached apps during a game. Separate from start cleanup |
+| `timeline` | `1` | `0` turns off the match timeline |
+| `priority` | `1` | `0` turns off the game process priority boost |
+| `verify.allowUnverified` | `1` | In adaptive mode, `0` applies nothing when frame data is unavailable |
 
-## Warnings
+## Command line
 
-- With Disable Thermal Throttling on, battery overcurrent protection is also stopped (only at 30% battery or more) and thermal zones switch to the `user_space` governor (or `step_wise` when the kernel lacks it) and CPU/GPU cooling states are released. JXDaemon applies no temperature back-off of its own below the 47 C battery cutoff, and the Android thermal status is held at none. Kernel and hardware emergency protection is not touched.
-- Background apps are closed only when free memory is low for the phone's RAM size. During a game this is rechecked at most every 60 seconds on low-RAM devices and every 120 seconds on other devices, at most 12 apps per game, and on low-RAM phones an app that was closed once is not closed again in the same game. When the kernel exposes per-app reclaim (`/proc/PID/reclaim`), the next largest cached apps are compacted instead of closed at game start, only while memory is tight or pressure reaches 5% some / 1% full.
-- You are responsible for what you change on your device. See [TOS.md](TOS.md).
+Run these in a root shell:
 
-## Known limitations
+```sh
+daemon=/data/adb/modules/jxtweaks/engine/jxdaemon
+$daemon version
+$daemon ctl status
+$daemon log 200
+```
 
-- No FPS gain is promised. A tweak stays only when it measures better on your device.
-- Frame data comes from `SurfaceFlinger --latency`. When that returns no frames, `--timestats` is used instead, with 1 ms histogram resolution. With no frame data, nothing is applied unless `verify.allowUnverified=1` is set.
-- Write-only controls are reported as unverified, and their restore cannot be confirmed.
-- Block iostats are turned off, so storage latency detail may show as unavailable. Vendor FPSGO and SoC scheduler controls are left stock.
-- GPU load shows as unavailable until a source reports a value above zero.
-- IRQ affinity and thread affinity are monitored, never forced.
-- The effect of the SoC controls on frame pacing is not benchmarked.
-- The page cache is not dropped at game start.
+To stop the daemon and restore leftover changes:
+
+```sh
+$daemon ctl stop
+$daemon recover
+```
+
+The daemon starts again after a reboot.
 
 ## Building from source
 
-The flashable zip contains the compiled daemon and no sources.
+| Item | Requirement |
+| --- | --- |
+| Rust | 1.78 or newer. The only dependency is the `libc` crate |
+| On a phone | Termux with `rust` and `zip` |
+| On a PC | Linux or macOS, Android NDK r23 or newer, `zip` |
 
-Cross-compile on a PC with the Android NDK (r23 or newer):
+Other ABIs require their corresponding Rust standard libraries (such as `rust-std-armv7-linux-androideabi`) and `ndk-multilib`.
 
-```sh
-ANDROID_NDK_HOME=/path/to/ndk sh engine/build.sh package
-```
+### On the phone (Termux)
 
-Build natively on the phone in Termux (`pkg install clang zip`):
-
-```sh
-sh engine/build.sh native && sh engine/build.sh package
-```
-
-Run host tests (needs gcc, make, python3, node, zip, and root for the fake uid checks):
+Keep the project inside the Termux home folder. Cargo cannot run its build programs from `/sdcard`.
 
 ```sh
-sh engine/build.sh test
+pkg install rust zip
+cd ~/JXTweaks
+sh engine/build.sh native
+sh engine/build.sh package
 ```
 
-Output: `JXTweaks-V1.zip` in the project root.
+### On a PC
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi
+export ANDROID_NDK_HOME=/path/to/ndk
+sh engine/build.sh daemon
+sh engine/build.sh package
+```
+
+The output is `JXTweaks-V1.4.zip` in the project root. It contains the compiled daemon, not the Rust sources.
+
+### Build commands
+
+| Command | Does |
+| --- | --- |
+| `test` | Runs the Rust unit tests on the build machine |
+| `daemon` | Cross compiles for `arm64-v8a` and `armeabi-v7a` |
+| `native` | Compiles on the phone, for every ABI its Rust and clang can build. Others are skipped |
+| `package` | Creates the flashable zip |
+
+`package` uses the binary already in `engine/bin`. After changing daemon code, run `daemon` or `native` again first.
+
+### Build variables
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `ANDROID_NDK_HOME` or `ANDROID_NDK_ROOT` | none | NDK path for `daemon` |
+| `JX_API` | `24` | Compiler API level for `daemon` and cross ABIs in `native` (riscv64 uses 35) |
+| `CARGO_TARGET_DIR` | `engine/daemon/target` | Cargo output folder |
 
 ## Project layout
 
 ```
-engine/daemon      JXDaemon sources (C) and tests
-engine/jxprofiler  JXProfiler shell component
-engine/profiles    common, mediatek and unisoc profile values
-engine/build.sh    test, build and package script
-webroot            WebUI
+engine/daemon       JXDaemon source (Rust) and tests
+engine/jxprofiler   Profile generator script
+engine/profiles     Profile values
+engine/build.sh     Test, build and package script
+webroot             WebUI
+customize.sh        Installer
+service.sh          Starts the daemon and runs start cleanup
+uninstall.sh        Restore and cleanup
+module.prop         Module information
 ```
+
+## Known limitations
+
+- No FPS gain is promised. Game caps, GPU limits and heat can still hold FPS down.
+- Some controls are write only, so their restore cannot be confirmed.
+- Vendor frame boosters such as FPSGO are left stock.
+- IRQ and thread affinity are monitored, never forced.
+
+## Support
+
+Telegram: https://t.me/jxmodules
+
+## Credits
+
+JX Tweaks began as a fork of Encore Tweaks by Rem01Gaming. Developed and maintained by Jv3xz0.
 
 ## License
 
-Apache License 2.0. Use of the project and its downloads is also covered by the [Terms of Service](TOS.md).
-
-Author: Jv3xz0.
+Apache License 2.0, see [LICENSE](LICENSE). Use of the project and its downloads is also covered by the [Terms of Service](TOS.md).

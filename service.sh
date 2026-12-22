@@ -35,6 +35,35 @@ sh "$engineDir/jxprofiler/jxprofiler.sh" generate
 if grep -q '^tweak\..*=0' "$dataDir/active.conf" 2> /dev/null; then
   (sleep 60; sh "$engineDir/jxprofiler/jxprofiler.sh" generate) > /dev/null 2>&1 &
 fi
+freeMb() { awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo; }
+gameCleanup() {
+  before=$(freeMb)
+  keep="$1
+$(settings get secure default_input_method | cut -d/ -f1)
+$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1 | cut -d/ -f1)"
+  userApps=$(pm list packages -3 | cut -d: -f2 | grep -vxF "$keep")
+  cmd activity kill-all
+  for pkg in $(/system/bin/ps -A -o NAME | cut -d: -f1 | sort -u | grep -xF "$userApps"); do
+    cmd activity stop-app "$pkg" &
+  done
+  wait
+  sleep 2
+  printf '%s\tS\tstart cleanup: free RAM %s MB to %s MB\n' "$(date +%s)" "$before" "$(freeMb)" >> "$dataDir/jx.log"
+}
+cleanupWatch() {
+  last=
+  pause=3
+  while sleep "$pause"; do
+    status=$("$engineDir/jxdaemon" --data "$dataDir" ctl status 2> /dev/null) || continue
+    game=$(printf '%s' "$status" | sed -n 's/.*"game":{[^}]*"package":"\([^"]*\)".*/\1/p')
+    pause=3
+    [ -n "$game" ] && pause=10
+    [ -n "$game" ] && [ "$game" != "$last" ] && gameCleanup "$game"
+    last=$game
+  done
+}
+cleanupWatch &
+watchPid=$!
 crashes=0
 bootWaits=0
 windowStart=$(date +%s)
@@ -77,3 +106,4 @@ while true; do
   fi
   sleep 5
 done
+kill "$watchPid" 2> /dev/null

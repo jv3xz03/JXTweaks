@@ -14,6 +14,8 @@ import tempfile
 import time
 
 binary = os.path.abspath(sys.argv[1])
+with open(binary, "rb") as f:
+    abi, arch = {183: ("arm64-v8a", "arm64"), 40: ("armeabi-v7a", "arm"), 62: ("x86_64", "x64"), 3: ("x86", "x86"), 243: ("riscv64", "riscv64")}[f.read(20)[18]]
 here = os.path.dirname(os.path.abspath(__file__))
 project = os.path.abspath(os.path.join(here, "..", "..", ".."))
 tmp = tempfile.mkdtemp(prefix="jxsvc.")
@@ -110,17 +112,17 @@ try:
     check(described("❌ Tweaks inactive!"), "crash loop leaves module.prop inactive")
     check("JXProfiler: device detection failed" in text, "profiler failure reported")
 
-    api = {"KSU": "true", "API": "34", "ARCH": "arm64", "JX_DATA": tmp + "/instData", "JX_INSTALLED": tmp + "/installed"}
+    api = {"KSU": "true", "API": "34", "ARCH": arch, "JX_DATA": tmp + "/instData", "JX_INSTALLED": tmp + "/installed"}
     inst = tmp + "/inst"
     shutil.copytree(project, inst, ignore=shutil.ignore_patterns("build", "__pycache__", "*.zip", "bin"))
-    os.makedirs(inst + "/engine/bin/arm64-v8a")
-    shutil.copy(binary, inst + "/engine/bin/arm64-v8a/jxdaemon")
+    os.makedirs(inst + "/engine/bin/" + abi)
+    shutil.copy(binary, inst + "/engine/bin/" + abi + "/jxdaemon")
     prelude = 'ui_print() { echo "$1"; }; abort() { echo "ABORT $1"; exit 1; }; set_perm() { echo "perm $1 $4"; }; set_perm_recursive() { :; }; MODPATH=%s; '
     def install(**over):
         e = dict(api, **over)
         cmd = prelude % inst + " ".join("%s=%s;" % (k, v) for k, v in e.items()) + " . " + project + "/customize.sh"
         return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, cwd=tmp)
-    r = install(ARCH="x64")
+    r = install(ARCH="mips")
     check(r.returncode == 1 and "Unsupported architecture" in r.stdout, "installer rejects unsupported architecture")
     r = install(API="24")
     check(r.returncode == 1 and "Android 8.0" in r.stdout, "installer rejects old Android")
@@ -134,13 +136,13 @@ try:
     sub = open(tmp + "/installed/module.prop", encoding="utf-8").read().replace("description=", "description=[❌ Tweaks inactive!] ")
     with open(tmp + "/installed/module.prop", "w", encoding="utf-8") as f:
         f.write(sub)
-    os.makedirs(inst + "/engine/bin/arm64-v8a", exist_ok=True)
-    shutil.copy(binary, inst + "/engine/bin/arm64-v8a/jxdaemon")
+    os.makedirs(inst + "/engine/bin/" + abi, exist_ok=True)
+    shutil.copy(binary, inst + "/engine/bin/" + abi + "/jxdaemon")
     check("(update)" in install().stdout, "update detected")
     check(describedAt(tmp + "/installed") and describedAt(inst), "flashing leaves the plain description")
     shutil.rmtree(tmp + "/installed")
-    os.makedirs(inst + "/engine/bin/arm64-v8a", exist_ok=True)
-    shutil.copy(binary, inst + "/engine/bin/arm64-v8a/jxdaemon")
+    os.makedirs(inst + "/engine/bin/" + abi, exist_ok=True)
+    shutil.copy(binary, inst + "/engine/bin/" + abi + "/jxdaemon")
     r = install()
     check(r.returncode == 0 and "KernelSU" in r.stdout and os.path.isfile(inst + "/engine/jxdaemon") and not os.path.exists(inst + "/engine/bin"), "installer selects the matching binary and cleans up")
     shutil.rmtree(inst + "/engine/jxdaemon", ignore_errors=True)

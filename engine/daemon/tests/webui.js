@@ -38,6 +38,9 @@ const line = ui.renderAnalysis(status, { timeline: true }, '2,60.0,20,1,0,0,50\n
 ok(line.indexOf('memory stall') >= 0 && line.indexOf('<polyline') >= 0, 'timeline draws chart and names the drop cause');
 ok(line.indexOf('Loading or long freezes') >= 0 && line.indexOf('5000 ms') < 0, 'long freezes counted apart from in-match drops');
 
+ok(ui.renderAnalysis(Object.assign({}, status, { analysis: {} }), {}).indexOf('Not measured') >= 0, 'no window is not called healthy');
+ok(ui.renderAnalysis(status, { timeline: true }, '2,60.0,20,1,0,0,50,0,0,0,0,0\n4,59.0,20,1,0,0,50,NaN,NaN,NaN,NaN,NaN\n').indexOf('<polyline') >= 0, 'timeline with vmstat rates draws');
+
 const rich = JSON.parse(JSON.stringify(status));
 rich.analysis.latest = { ok: true, fps: 58.4, p50: 16.7, p95: 18.2, p99: 33.1, jankPct: 2.1, bigJankPct: 0, freezes: 0, count: 300, periodMs: 16.6 };
 rich.analysis.baseline = { ok: true, fps: 44.1, p50: 20.1, p95: 31.4, p99: 52.2, jankPct: 11.2, bigJankPct: 3, freezes: 1, count: 280, periodMs: 16.6 };
@@ -78,7 +81,7 @@ clean(html, 'apps');
 ok(html.indexOf('<img src=x') < 0 && html.indexOf('&lt;img') >= 0, 'labels are escaped');
 ok(html.indexOf('aria-checked="true"') >= 0 && html.indexOf('Apply Tweaks') >= 0 && html.indexOf('Turn on DND') >= 0, 'per game toggles');
 ok(html.indexOf('Running') >= 0 && html.indexOf('ksu://icon/com.game.x') >= 0, 'running tag and icon');
-ok(html.indexOf('Disable Thermal Throttling') >= 0 && html.indexOf('Cutoff') >= 0, 'thermal toggle and Cutoff hint');
+ok(html.indexOf('Disable Thermal Throttling') >= 0 && html.indexOf('No temperature limit') >= 0, 'thermal toggle and hint');
 ok(html.indexOf('class="launchRow"') >= 0 && html.indexOf('aria-label="Launch ') >= 0 && html.indexOf('<span>Launch ') >= 0, 'launch action is integrated as a labelled full-width button');
 ok(ui.renderApps(list, cfg, 'com.game.x', '', false, false).indexOf(' disabled></button>') >= 0, 'unsupported thermal toggle disabled');
 ok(ui.renderApps([], {}, null, '', false).indexOf('No apps match') >= 0, 'empty list state');

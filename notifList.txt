@@ -1,2 +1,0 @@
-com.facebook.orca
-com.facebook.katana

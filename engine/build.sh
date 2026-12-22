@@ -12,8 +12,11 @@ projectDir=$(dirname "$engineDir")
 daemonDir=$engineDir/daemon
 version=$(sed -n 's/^version=//p' "$projectDir/module.prop")
 apiLevel=${JX_API:-24}
-abis="arm64-v8a:aarch64-linux-android armeabi-v7a:armv7a-linux-androideabi"
-cflags="-std=gnu11 -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-format-truncation -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -ffunction-sections -fdata-sections -Wl,-z,relro,-z,now -Wl,--gc-sections"
+ndkAbis="arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi"
+abis="$ndkAbis riscv64:riscv64-linux-android x86:i686-linux-android x86_64:x86_64-linux-android"
+targetDir=${CARGO_TARGET_DIR:-$daemonDir/target}
+export CARGO_TARGET_DIR="$targetDir"
+export JX_VERSION="$version"
 
 fail() {
   echo "build.sh: $1" >&2
@@ -22,15 +25,11 @@ fail() {
 
 usage() {
   echo "usage: sh engine/build.sh test|daemon|native|package" >&2
-  echo "  test     run host unit, end-to-end, JXProfiler, script and packaging tests" >&2
-  echo "  daemon   cross-compile JXDaemon for arm64-v8a and armeabi-v7a (needs ANDROID_NDK_HOME)" >&2
-  echo "  native   compile JXDaemon with this machine's compiler for its own ABI (Termux: pkg install clang)" >&2
+  echo "  test     run daemon unit tests on this machine" >&2
+  echo "  daemon   cross-compile JXDaemon for arm64-v8a and armeabi-v7a (needs rustup targets and ANDROID_NDK_HOME)" >&2
+  echo "  native   compile JXDaemon for every ABI this device can build (Termux: pkg install rust)" >&2
   echo "  package  create the flashable JXTweaks-$version.zip from the built daemon binaries" >&2
   exit 2
-}
-
-checkVersion() {
-  grep -Fq "jxVersion \"$version\"" "$daemonDir/src/jx.h" || fail "jxVersion in jx.h does not match module.prop version $version"
 }
 
 cleanBin() {
@@ -39,24 +38,71 @@ cleanBin() {
   fi
 }
 
-compileDaemon() {
+needCargo() {
+  command -v cargo > /dev/null 2>&1 || fail "cargo not found (PC: https://rustup.rs, Termux: pkg install rust)"
+}
+
+elfAbi() {
+  case $(od -An -tx1 -N20 "$1" 2> /dev/null | tr -d ' \n') in
+    7f454c4602*b700) echo arm64-v8a ;;
+    7f454c4601*2800) echo armeabi-v7a ;;
+    7f454c4602*f300) echo riscv64 ;;
+    7f454c4601*0300) echo x86 ;;
+    7f454c4602*3e00) echo x86_64 ;;
+  esac
+}
+
+installBin() {
   abi=$1
-  compiler=$2
-  stripTool=$3
+  dest=$engineDir/bin/$abi/jxdaemon
   mkdir -p "$engineDir/bin/$abi"
-  $compiler $cflags -DjxVersion=\""$version"\" "$daemonDir"/src/*.c -o "$engineDir/bin/$abi/jxdaemon" -lm || fail "compile failed for $abi"
-  if [ -n "$stripTool" ]; then
-    "$stripTool" "$engineDir/bin/$abi/jxdaemon"
-  else
-    echo "strip not found, binary left unstripped"
+  cp "$2" "$dest" || fail "no binary produced for $abi"
+  if [ "$(elfAbi "$dest")" != "$abi" ]; then
+    echo "build.sh: $2 is not a $abi ELF" >&2
+    rm -rf "$engineDir/bin/$abi"
+    return 1
   fi
-  echo "built $abi: $(wc -c < "$engineDir/bin/$abi/jxdaemon") bytes"
+  echo "built $abi: $(wc -c < "$dest") bytes"
+}
+
+buildAbi() {
+  abi=$1
+  triple=$2
+  if [ "$triple" = "$host" ]; then
+    cargo build --release --manifest-path "$daemonDir/Cargo.toml" || return 1
+    installBin "$abi" "$targetDir/release/jxdaemon"
+    return
+  fi
+  libDir=$(rustc --print target-libdir --target "$triple" 2> /dev/null)
+  if ! ls "$libDir"/libstd-* > /dev/null 2>&1; then
+    echo "skipped $abi: no Rust std for $triple"
+    return 2
+  fi
+  case $triple in
+    armv7-*) clangTarget=armv7a-linux-androideabi$apiLevel ;;
+    riscv64-*) clangTarget=${triple}35 ;;
+    *) clangTarget=$triple$apiLevel ;;
+  esac
+  mkdir -p "$targetDir"
+  linker=$targetDir/$triple-linker
+  ndkLib=$PREFIX/$(echo "$triple" | sed 's/^armv7/arm/')/lib
+  libFlags=
+  [ ! -d "$ndkLib" ] || libFlags="-B$ndkLib -L$ndkLib"
+  printf '#!%s\nexec clang --target=%s %s "$@"\n' "$(command -v sh)" "$clangTarget" "$libFlags" > "$linker"
+  chmod 755 "$linker"
+  if ! echo 'fn main() {}' | rustc --target "$triple" -C linker="$linker" -o "$targetDir/jxProbe" - > /dev/null; then
+    echo "skipped $abi: clang cannot link $clangTarget"
+    return 2
+  fi
+  linkerVar=CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER
+  env "$linkerVar=$linker" cargo build --release --manifest-path "$daemonDir/Cargo.toml" --target "$triple" || return 1
+  installBin "$abi" "$targetDir/$triple/release/jxdaemon"
 }
 
 buildNdk() {
   ndk=${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}
   [ -n "$ndk" ] && [ -d "$ndk" ] || fail "set ANDROID_NDK_HOME to an Android NDK (r23 or newer)"
-  checkVersion
+  needCargo
   case $(uname -s) in
     Linux) hostTag=linux-x86_64 ;;
     Darwin) hostTag=darwin-x86_64 ;;
@@ -64,52 +110,68 @@ buildNdk() {
   esac
   toolchain=$ndk/toolchains/llvm/prebuilt/$hostTag/bin
   [ -d "$toolchain" ] || fail "NDK toolchain not found at $toolchain"
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android$apiLevel-clang"
+  export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$toolchain/armv7a-linux-androideabi$apiLevel-clang"
+  for linker in "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" "$CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"; do
+    [ -x "$linker" ] || fail "compiler not found: $linker"
+  done
   cleanBin
-  for entry in $abis; do
+  for entry in $ndkAbis; do
     triple=${entry##*:}
-    [ -x "$toolchain/$triple$apiLevel-clang" ] || fail "compiler not found: $toolchain/$triple$apiLevel-clang"
-    compileDaemon "${entry%%:*}" "$toolchain/$triple$apiLevel-clang" "$toolchain/llvm-strip"
+    cargo build --release --manifest-path "$daemonDir/Cargo.toml" --target "$triple" || fail "compile failed for ${entry%%:*} (missing target? rustup target add $triple)"
+    installBin "${entry%%:*}" "$targetDir/$triple/release/jxdaemon" || fail "wrong architecture for ${entry%%:*}"
   done
 }
 
 buildNative() {
-  checkVersion
-  case $(uname -m) in
-    aarch64|arm64) abi=arm64-v8a ;;
-    armv7l|armv8l|arm) abi=armeabi-v7a ;;
-    *) abi= ;;
-  esac
-  abi=${JX_ABI:-$abi}
-  [ -n "$abi" ] || fail "unknown CPU $(uname -m), set JX_ABI to arm64-v8a or armeabi-v7a"
-  compiler=${CC:-clang}
-  command -v "${compiler%% *}" > /dev/null 2>&1 || fail "compiler $compiler not found (Termux: pkg install clang)"
-  stripTool=${STRIP:-strip}
-  command -v "$stripTool" > /dev/null 2>&1 || stripTool=llvm-strip
-  command -v "$stripTool" > /dev/null 2>&1 || stripTool=
+  needCargo
+  host=$(rustc -vV | sed -n 's/^host: //p')
+  [ -n "$host" ] || fail "rustc not found (Termux: pkg install rust)"
   cleanBin
-  compileDaemon "$abi" "$compiler" "$stripTool"
+  built=
+  skipped=
+  failed=
+  hostFailed=
+  for entry in $abis; do
+    buildAbi "${entry%%:*}" "${entry##*:}"
+    case $? in
+      0) built="$built $abi" ;;
+      2) skipped="$skipped $abi" ;;
+      *)
+        failed="$failed $abi"
+        [ "$triple" != "$host" ] || hostFailed=$abi
+        ;;
+    esac
+  done
+  echo "built:${built:- none}"
+  echo "skipped:${skipped:- none}"
+  echo "failed:${failed:- none}"
+  [ -z "$hostFailed" ] || fail "compile failed for $hostFailed"
+  [ -n "$built" ] || fail "no ABI could be built"
 }
 
 packageModule() {
   command -v zip > /dev/null 2>&1 || fail "zip is required (Termux: pkg install zip)"
-  found=0
+  set --
   for entry in $abis; do
-    [ -f "$engineDir/bin/${entry%%:*}/jxdaemon" ] && found=1
+    abi=${entry%%:*}
+    binary=engine/bin/$abi/jxdaemon
+    [ -f "$projectDir/$binary" ] || continue
+    [ "$(elfAbi "$projectDir/$binary")" = "$abi" ] || fail "$binary is not a $abi ELF, rebuild"
+    set -- "$@" "$binary"
   done
-  [ "$found" -eq 1 ] || fail "no daemon binary in engine/bin, run: sh engine/build.sh daemon (NDK) or native (this device)"
+  [ $# -gt 0 ] || fail "no daemon binary in engine/bin, run: sh engine/build.sh daemon (NDK) or native (this device)"
   out=$projectDir/JXTweaks-$version.zip
   rm -f "$out"
   [ -f "$projectDir/webroot/banner.png" ] || fail "banner not found at webroot/banner.png"
-  (cd "$projectDir" && zip -r -X -q "$out" module.prop notifList.txt customize.sh service.sh uninstall.sh LICENSE META-INF webroot \
-    engine/bin engine/jxprofiler engine/profiles engine/jxconflicts.sh) || fail "zip failed"
+  (cd "$projectDir" && zip -r -X -q "$out" module.prop customize.sh service.sh uninstall.sh games.txt LICENSE META-INF webroot \
+    engine/jxprofiler engine/profiles "$@") || fail "zip failed"
   (cd "$projectDir" && zip -j -X -q "$out" webroot/banner.png) || fail "banner packaging failed"
-  echo "created $out"
-  [ -f "$engineDir/jxconflicts.sh" ] || fail "jxconflicts.sh not found"
-  (cd "$projectDir" && zip -X -q "$out" engine/jxconflicts.sh) || fail "jxconflicts.sh packaging failed"
+  echo "created $out with: $*"
 }
 
 case $1 in
-  test) make -C "$daemonDir" test ;;
+  test) needCargo; cargo test --manifest-path "$daemonDir/Cargo.toml" ;;
   daemon) buildNdk ;;
   native) buildNative ;;
   package)

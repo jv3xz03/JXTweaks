@@ -28,22 +28,36 @@ logLine S "$installKind $version started"
 ui_print "- JX Tweaks $version by Jv3xz0 ($installKind)"
 ui_print "- Root solution: $rootSolution"
 [ "$API" -ge "$minApi" ] || fail "Android 8.0 or newer is required, this device has API $API"
+elfAbi() {
+  case $(od -An -tx1 -N20 "$1" 2> /dev/null | tr -d ' \n') in
+    7f454c4602*b700) echo arm64-v8a ;;
+    7f454c4601*2800) echo armeabi-v7a ;;
+    7f454c4602*f300) echo riscv64 ;;
+    7f454c4601*0300) echo x86 ;;
+    7f454c4602*3e00) echo x86_64 ;;
+  esac
+}
 abiList=$(getprop ro.product.cpu.abilist 2> /dev/null)
-case "$ARCH" in
-  arm64) abis="arm64-v8a armeabi-v7a" ;;
-  arm) abis="armeabi-v7a arm64-v8a" ;;
-  *) fail "Unsupported architecture: $ARCH (arm64 or arm required)" ;;
-esac
-case "$abiList" in
-  arm64*) abis="arm64-v8a armeabi-v7a" ;;
-  armeabi*) abis="armeabi-v7a arm64-v8a" ;;
-esac
+[ -n "$abiList" ] || abiList=$(getprop ro.product.cpu.abi 2> /dev/null)
+if [ -z "$abiList" ]; then
+  case "$ARCH" in
+    arm64) abiList=arm64-v8a,armeabi-v7a ;;
+    arm) abiList=armeabi-v7a ;;
+    x64) abiList=x86_64,x86 ;;
+    x86 | riscv64) abiList=$ARCH ;;
+    *) fail "Unsupported architecture: $ARCH" ;;
+  esac
+fi
 daemonBinary=
 found=0
-for abi in $abis; do
+for abi in $(echo "$abiList" | tr ',' ' '); do
   candidate=$MODPATH/engine/bin/$abi/jxdaemon
   [ -f "$candidate" ] || continue
   found=1
+  if [ "$(elfAbi "$candidate")" != "$abi" ]; then
+    logLine E "JXDaemon $abi has the wrong ELF architecture"
+    continue
+  fi
   if [ "$BOOTMODE" = "true" ]; then
     chmod 0755 "$candidate"
     if ! "$candidate" --data "$dataDir" version > /dev/null 2>&1; then
@@ -54,9 +68,9 @@ for abi in $abis; do
   daemonBinary=$candidate
   break
 done
-[ "$found" = 1 ] || fail "JXDaemon is missing for ${abis%% *}. Build the module with engine/build.sh"
-[ -n "$daemonBinary" ] || fail "No JXDaemon binary runs on this device (cpu abi list: ${abiList:-unknown}, kernel $(uname -m)). Build one on the device with engine/build.sh native"
-logLine S "JXDaemon $abi selected (cpu abi list: ${abiList:-unknown}, kernel $(uname -m))"
+[ "$found" = 1 ] || fail "JXDaemon is missing for $abiList. Build the module with engine/build.sh"
+[ -n "$daemonBinary" ] || fail "No JXDaemon binary runs on this device (cpu abi list: $abiList, kernel $(uname -m)). Build one on the device with engine/build.sh native"
+logLine S "JXDaemon $abi selected (cpu abi list: $abiList, kernel $(uname -m))"
 if [ "$BOOTMODE" = "true" ]; then
   for tool in getprop pm cmd dumpsys settings; do
     command -v "$tool" > /dev/null 2>&1 || fail "Required Android tool is missing: $tool"
@@ -92,7 +106,6 @@ fi
 if [ -f "$installed/module.prop" ]; then
   sed -i "s/^description=.*/description=Not the best but works best/" "$installed/module.prop"
 fi
-[ -f "$dataDir/notifList.txt" ] || cp "$MODPATH/notifList.txt" "$dataDir/notifList.txt" 2> /dev/null
 rm -f "$dataDir/daemon.out"
 : > "$dataDir/jx.log"
 logLine S "$checkResult"

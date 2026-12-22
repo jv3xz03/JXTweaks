@@ -114,11 +114,11 @@ try:
     check(r.returncode == 2, "usage error")
 
     known = set()
-    cfg = open(engine + "/daemon/src/config.c").read()
-    prof = set(re.findall(r'\{ "(\w+)", offsetof\(Profile', cfg))
-    for k in re.findall(r'[di]Key\("([\w.]+)"', cfg):
+    cfg = open(engine + "/daemon/src/config.rs").read()
+    prof = set(re.findall(r'"(\w+)" => pr\.', cfg))
+    for k in re.findall(r'"([\w.]+)" =>', cfg):
         known.add(k)
-    groups = re.findall(r'"(\w+)"', open(engine + "/daemon/src/analysis.c").read().split("groupNames[gCount] = {")[1].split("};")[0])
+    groups = re.findall(r'"(\w+)"', open(engine + "/daemon/src/analysis.rs").read().split("groupNames: [&str; gCount] = [")[1].split("];")[0])
     for g in groups:
         known.add("tweak." + g)
     known |= {"family", "generatedBy", "adaptive", "cleanup", "timeline", "priority"}

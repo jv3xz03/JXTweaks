@@ -44,8 +44,8 @@ def fixture():
     fx.build("qualcomm")
     os.makedirs(data, exist_ok=True)
     with open(data + "/active.conf", "w") as f:
-        f.write("family=qualcomm\ntweak.cpuFloor=1\ntweak.gpuFloor=1\ntweak.topUclamp=1\nverify.allowUnverified=1\n"
-                "timing.warmupSec=1\ntiming.windowSec=3\ntiming.maxBaselineSec=2\ntiming.sampleMs=300\ntiming.idleMs=500\n")
+        f.write("family=qualcomm\ntweak.cpuFloor=1\ntweak.gpuFloor=1\ntweak.topUclamp=1\nverify.allowUnverified=1\ncleanup=1\n"
+                "timing.warmupSec=1\ntiming.windowSec=3\ntiming.maxBaselineSec=2\ntiming.sampleMs=300\ntiming.idleMs=500\ntiming.exitVerifySec=3\ntiming.exitChecks=3\n")
 
 
 def gameIn():
@@ -97,6 +97,9 @@ try:
     out = run("detect").stdout
     check("socVendor=qualcomm" in out and "cap.cpuFloor=1" in out and "cluster.7=prime" in out, "detect output reports soc, caps and clusters")
     check("cap.frameSource=0" in out, "detect honestly reports missing frame source in sandbox")
+    os.remove(root + "/dev/cpuctl/top-app/cpu.uclamp.min")
+    check("cap.topUclamp=0" in run("detect").stdout, "absent node reports unsupported")
+    put("/dev/cpuctl/top-app/cpu.uclamp.min", "0.00")
 
     put("/props/sys.boot_completed", "0")
     p = start()
@@ -115,6 +118,8 @@ try:
     check(len(s["cpu"]["clusters"]) == 3 and len(s["cpu"]["cores"]) == 8, "status cpu topology")
     check(s["cpu"]["clusters"][2]["role"] == "prime" and s["tweaks"]["applied"] is False and s["game"]["state"] == "idle", "idle state without game")
     check(s["daemon"]["frameData"] is False and s["daemon"]["pressureData"] is True and s["daemon"]["unverifiedMode"] is True, "capability flags honest")
+    a = s["analysis"]
+    check(a["measured"] is False and a["interference"]["irqPerSec"] is None and a["interference"]["irqSkew"] is None, "no window reports null, not zero")
     check(run("ctl", "set", "com.example.game", "1", "0", "balanced").stdout.strip() == "ok", "set game")
     check(run("ctl", "set", "bad name", "1", "0").stdout.startswith("error"), "invalid package rejected over ipc")
     g = json.loads(run("ctl", "games").stdout)
@@ -128,6 +133,10 @@ try:
     check(s["game"]["state"] == "steady" and s["game"]["verification"] == "unverified" and s["tweaks"]["applied"] is True, "status shows applied tweaks")
     check(s["profile"]["active"] == "balanced" and s["game"]["package"] == "com.example.game", "status shows profile and game")
     check(any(x["name"] == "cpuFloor" for x in s["tweaks"]["groups"]), "status lists applied groups")
+    for profile in ("performance", "balanced"):
+        run("ctl", "set", "com.example.game", "1", "0", profile)
+        check(waitFor(lambda: status()["profile"]["active"] == profile, 10), "reapplied " + profile)
+    check(logText().count("memory sufficient") == 1, "launch cleanup runs once per game session")
     check(os.path.exists(data + "/journal"), "journal written while tweaks applied")
     if shutil.which("node"):
         with open(tmp + "/status.json", "w") as f:

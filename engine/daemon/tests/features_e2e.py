@@ -123,7 +123,7 @@ try:
     os.makedirs(data, exist_ok=True)
     with open(data + "/active.conf", "w") as f:
         f.write("family=qualcomm\ntweak.cpuFloor=1\ntweak.gpuFloor=1\ntweak.topUclamp=1\nverify.allowUnverified=1\n"
-                "timing.warmupSec=1\ntiming.windowSec=3\ntiming.maxBaselineSec=2\ntiming.sampleMs=300\ntiming.idleMs=500\n")
+                "timing.warmupSec=1\ntiming.windowSec=3\ntiming.maxBaselineSec=2\ntiming.sampleMs=300\ntiming.idleMs=500\ntiming.exitVerifySec=3\ntiming.exitChecks=3\n")
     put("/props/sys.boot_completed", "1")
     gameOut()
 
@@ -145,14 +145,14 @@ try:
     check(s["refresh"]["available"] is True and s["refresh"]["rates"] == [60, 90, 120], "status reports only the panel's refresh rates")
 
     # validation over ipc
-    valid = [10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]
-    check(all(run("ctl", "set", pkg, "0", "0", "balanced", "0", str(v), "0").stdout.strip() == "ok" for v in valid), "all 19 slider values accepted")
-    bad = [1, 5, 9, 11, 23, 67, 101, 105, 150, -5]
+    valid = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    check(all(run("ctl", "set", pkg, "0", "0", "balanced", "0", str(v), "0").stdout.strip() == "ok" for v in valid), "all 10 slider values accepted")
+    bad = [1, 5, 9, 11, 15, 23, 67, 95, 101, 105, 150, -5]
     check(all(run("ctl", "set", pkg, "0", "0", "balanced", "0", str(v), "0").stdout.startswith("error") for v in bad), "arbitrary values like 0.23 and 0.67 rejected")
     check(run("ctl", "set", pkg, "0", "0", "balanced", "0", "50", "144").stdout.startswith("error: unsupported refresh rate"), "unsupported refresh rate rejected")
     check(run("ctl", "set", pkg, "0", "0", "balanced", "0", "50", "30").stdout.startswith("error: unsupported refresh rate"), "30 Hz rejected on a 60/90/120 panel")
     g = json.loads(run("ctl", "games").stdout)["games"]
-    check(g[0]["downscale"] == 95 or g[0]["downscale"] == 100, "last valid value kept after rejected ones")
+    check(g[0]["downscale"] == 100, "last valid value kept after rejected ones")
 
     # independent of Apply Tweaks
     check(run("ctl", "set", pkg, "0", "0", "balanced", "0", "50", "90").stdout.strip() == "ok", "enable downscale 0.50 and lock 90 Hz, tweaks off")
