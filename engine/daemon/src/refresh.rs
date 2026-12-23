@@ -352,21 +352,27 @@ fn writePair(hz: i64, raiseFirst: bool) {
   }
 }
 
-fn verifyPair(hz: i64) -> bool {
+fn verifyPair(pkg: &str, hz: i64) -> Result<(), String> {
   let want = hzText(hz);
+  let (mut min, mut peak) = (String::new(), String::new());
   for i in 0..verifyTries {
     if i > 0 {
       sleepMs(verifyGapMs);
     }
-    let ok = |k: &str| getSetting(k).map(|v| sameNum(&v, &want)).unwrap_or(false);
-    if ok(keyMin) && ok(keyPeak) {
-      return true;
+    min = getSetting(keyMin).unwrap_or_default();
+    peak = getSetting(keyPeak).unwrap_or_default();
+    if sameNum(&min, &want) && sameNum(&peak, &want) {
+      return Ok(());
     }
     if i == verifyTries / 2 {
       writePair(hz, true);
     }
   }
-  false
+  if sameNum(&min, &want) || sameNum(&peak, &want) {
+    logSuccess!("refresh {}: only one setting kept {} Hz (min {}, peak {})", pkg, hz, min, peak);
+    return Ok(());
+  }
+  Err(format!("{} Hz did not read back from system settings (min {}, peak {})", hz, min, peak))
 }
 
 fn restoreValues(pkg: &str, hz: i64, oMin: &str, oPeak: &str) -> bool {
@@ -500,8 +506,8 @@ impl Refresh {
     self.saveRec();
     let curPeak = getSetting(keyPeak).map(|p| atoi(&p)).unwrap_or(0);
     writePair(hz, hz >= curPeak);
-    if !verifyPair(hz) {
-      let why = deny(format!("{} Hz did not read back from system settings", hz));
+    if let Err(e) = verifyPair(pkg, hz) {
+      let why = deny(e);
       if self.restoreOwn() {
         self.dropRec();
       }

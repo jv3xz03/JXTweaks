@@ -16,6 +16,7 @@ else
 fi
 mkdir -p "$dataDir"
 chmod 700 "$dataDir"
+mkdir -p "$dataDir/spoof"
 : > "$dataDir/jx.log"
 logLine() {
   printf '%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" >> "$dataDir/jx.log"

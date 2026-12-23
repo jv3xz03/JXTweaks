@@ -35,6 +35,7 @@ pub struct Timeline {
   prevVm: VmStat,
   vmAt: i64,
   freezeLogAt: i64,
+  pub fresh: Option<[f64; 10]>,
 }
 
 impl Timeline {
@@ -110,6 +111,7 @@ impl Timeline {
       );
     }
     (self.prevVm, self.vmAt) = (vm, now);
+    self.fresh = Some([fps, worst, cpu, mem, io, rates[0], rates[1], rates[2], rates[3], rates[4]]);
     if self.pts.len() >= maxPoints {
       self.pts.pop_front();
     }

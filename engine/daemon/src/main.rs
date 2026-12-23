@@ -19,6 +19,7 @@ mod guard;
 mod ipc;
 mod notify;
 mod refresh;
+mod report;
 mod session;
 mod soc;
 mod sysmon;
@@ -58,6 +59,7 @@ pub struct Ctx {
   pub hasSf: bool,
   pub frame: frame::FrameState,
   pub timeline: timeline::Timeline,
+  pub report: report::Report,
   pub apps: apps::Apps,
   pub screen: foreground::Screen,
   pub notify: notify::Notify,
@@ -518,6 +520,7 @@ fn cmdDaemon(a: &mut App) -> i32 {
   a.reload();
   let dir = a.c.dataDir.clone();
   a.ds.init(&dir);
+  a.ds.sync(&a.c, nowMs());
   a.rf.init(&dir);
   a.c.hasPsi = psiRead().1;
   if !a.c.hasPsi {
@@ -548,6 +551,9 @@ fn cmdDaemon(a: &mut App) -> i32 {
     }
   };
   logSuccess!("daemon started {} ({} {}, {} clusters)", jxVersion, a.c.dev.soc.name(), a.c.dev.socName, a.c.topo.pol.len());
+  if !std::path::Path::new(&report::path(&a.c)).exists() {
+    report::write(&mut a.c, &a.ses, "idle");
+  }
   const guardGapMs: i64 = 100;
   let mut watch = guard::Guard { fd: -1 };
   let mut next = nowMs();

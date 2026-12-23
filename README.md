@@ -86,7 +86,7 @@ Tweak groups: CPU floor, CPU rate, top app uclamp, GPU floor, memory reclaim, me
   - Apply Tweaks
   - Turn on DND. Left alone if DND is already on.
   - Disable Thermal Throttling
-  - Enable Downscaling, through Android GameManager. The device decides which values it accepts. The game is closed once, so reopen it within 90 seconds. Not supported on Android 12.
+    - Enable Downscaling, through Android GameManager. The device decides which values it accepts. Takes effect from the next game start. Not supported on Android 12.
   - Lock Refresh Rate, limited to the rates your panel reports. Some phones ignore it.
 - **Debug**: frame pacing, match timeline, bottlenecks, scheduling and interrupts, memory and storage pressure, unsupported tweaks, and the Success/Error log with copy and refresh.
 

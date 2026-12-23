@@ -8,7 +8,6 @@ use crate::util::*;
 use crate::Ctx;
 
 const maxTok: usize = 24;
-const graceMs: i64 = 90000;
 const probeRetryMs: i64 = 60000;
 const restoreRetryMs: i64 = 30000;
 const restoreTries: u32 = 5;
@@ -50,9 +49,7 @@ pub struct Downscale {
   missed: u32,
   retries: u32,
   failPct: i64,
-  armedAt: i64,
   nextRetry: i64,
-  watch: ExitWatch,
   recPath: String,
 }
 
@@ -122,12 +119,6 @@ fn parseScalings(t: &str) -> Vec<f64> {
 
 fn has(v: &[f64], pct: i64) -> bool {
   v.iter().any(|&x| (x - pct as f64 / 100.0).abs() < 0.0005)
-}
-
-fn stopGame(pkg: &str) {
-  if shRun(&["am", "force-stop", pkg], 5000, 1).0 != 0 {
-    logError!("downscale {}: could not stop the game, relaunch it manually", pkg);
-  }
 }
 
 fn pickWant(c: &Ctx, fg: &Fg) -> Option<(usize, i64)> {
@@ -290,32 +281,39 @@ impl Downscale {
     self.nextRetry = now + restoreRetryMs;
   }
 
-  fn startApply(&mut self, w: &FgApp, pct: i64, now: i64) {
+  fn startApply(&mut self, pkg: &str, pid: i64, pct: i64, now: i64) {
     if !self.cfg.avail && now - self.cfg.probedAt >= probeRetryMs {
       self.cfg = probe();
     }
     if !self.cfg.avail {
       let why = if self.cfg.reason.is_empty() { "Not available on this device".to_string() } else { self.cfg.reason.clone() };
-      logError!("downscale {}: {}", w.pkg, why);
-      self.fail(&w.pkg, pct, &why);
+      logError!("downscale {}: {}", pkg, why);
+      self.fail(pkg, pct, &why);
       return;
     }
     self.pct = pct;
-    match self.applyCfg(&w.pkg, pct) {
+    match self.applyCfg(pkg, pct) {
       Ok(had) => self.baseHad = had,
       Err(why) => {
         self.pct = 0;
-        self.fail(&w.pkg, pct, &why);
+        self.fail(pkg, pct, &why);
         return;
       }
     }
-    logSuccess!("downscale {}: {} set and verified in GameManager, stopping the game so it relaunches scaled", w.pkg, times(pct));
-    self.pkg = w.pkg.clone();
-    self.pid = w.pid;
+    logSuccess!("downscale {}: {} set and verified in GameManager, used from the next game start", pkg, times(pct));
+    self.pkg = pkg.to_string();
+    self.pid = pid;
     self.st = DsState::Armed;
-    self.armedAt = now;
     self.missed = 0;
-    stopGame(&w.pkg);
+  }
+
+  fn arm(&mut self, c: &Ctx, now: i64) {
+    if self.recPath.is_empty() {
+      return;
+    }
+    if let Some(g) = c.games.g.iter().find(|g| g.downscale > 0 && g.downscale < 100) {
+      self.startApply(&g.pkg, 0, g.downscale, now);
+    }
   }
 
   pub fn tick(&mut self, c: &mut Ctx, fg: &Fg, now: i64) {
@@ -336,7 +334,7 @@ impl Downscale {
         self.seen += 1;
         if self.seen >= 2 {
           self.seen = 0;
-          self.startApply(app, pct, now);
+          self.startApply(&app.pkg, app.pid, pct, now);
         }
       }
       DsState::Failed => {
@@ -349,31 +347,15 @@ impl Downscale {
           self.toIdle();
         }
       }
-      DsState::Armed => {
-        if let Some((a, _)) = w.filter(|(a, _)| a.pkg == self.pkg) {
-          if a.pid != self.pid {
-            self.st = DsState::Running;
-            self.pid = a.pid;
-            self.watch = ExitWatch::default();
-            logSuccess!("downscale {}: game relaunched with {}", self.pkg, times(self.pct));
-          }
-          return;
-        }
-        if w.is_some() || now - self.armedAt >= graceMs {
-          logSuccess!("downscale {}: {}", self.pkg, if w.is_some() { "another game started" } else { "game was not relaunched in time" });
+      DsState::Armed | DsState::Running => {
+        let Some((a, _)) = w else { return };
+        if a.pkg != self.pkg {
+          logSuccess!("downscale {}: another game started", self.pkg);
           self.finishRestore(now);
-        }
-      }
-      DsState::Running => {
-        if let Some((a, _)) = w.filter(|(a, _)| a.pkg == self.pkg) {
-          self.watch = ExitWatch::default();
+        } else if a.pid != self.pid {
+          self.st = DsState::Running;
           self.pid = a.pid;
-          return;
-        }
-        let why = fgWatchAway(&c.plan, &mut c.screen, &mut self.watch, &self.pkg, self.pid, w.is_some(), now);
-        if why != 0 {
-          logSuccess!("downscale {}: {}", self.pkg, fgExitName(why));
-          self.finishRestore(now);
+          logSuccess!("downscale {}: game started with {}", self.pkg, times(self.pct));
         }
       }
       DsState::Pending => {}
@@ -381,7 +363,11 @@ impl Downscale {
   }
 
   pub fn sync(&mut self, c: &Ctx, now: i64) {
-    if self.st == DsState::Idle || self.st == DsState::Pending {
+    if self.st == DsState::Idle {
+      self.arm(c, now);
+      return;
+    }
+    if self.st == DsState::Pending {
       return;
     }
     if self.st == DsState::Failed {
@@ -394,14 +380,10 @@ impl Downscale {
     if want == self.pct {
       return;
     }
-    let wasRunning = self.st == DsState::Running;
     let pkg = self.pkg.clone();
     if want == 0 || want >= 100 {
       logSuccess!("downscale {}: turned off", pkg);
       self.finishRestore(now);
-      if self.st == DsState::Idle && wasRunning {
-        stopGame(&pkg);
-      }
       return;
     }
     let prev = self.pct;
@@ -421,13 +403,9 @@ impl Downscale {
         return;
       }
     }
-    logSuccess!("downscale {}: changed to {} and verified{}", pkg, times(want), if wasRunning { ", stopping the game" } else { "" });
+    logSuccess!("downscale {}: changed to {} and verified, used from the next game start", pkg, times(want));
     self.st = DsState::Armed;
-    self.armedAt = now;
     self.missed = 0;
-    if wasRunning {
-      stopGame(&pkg);
-    }
   }
 
   pub fn shutdown(&mut self) {

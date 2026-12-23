@@ -33,11 +33,11 @@ const compactGapMs: [i64; 4] = [60000, 60000, 30000, 15000];
 const killGapMs: [i64; 4] = [0, 0, 45000, 20000];
 const killsPerRound: [usize; 4] = [0, 0, 1, 3];
 const stateNames: [&str; 4] = ["Normal", "Elevated", "High", "Critical"];
-const essential: [&str; 17] = [
+const essential: [&str; 19] = [
   "com.android.systemui", "com.android.phone", "com.android.server", "com.android.providers.", "com.android.settings",
   "com.android.permissioncontroller", "com.google.android.gms", "com.google.android.gsf", "com.google.android.permissioncontroller",
   "com.google.android.inputmethod", "me.weishu.kernelsu", "io.github.a13e300.ksuwebui", "com.dergoogler.mmrl", "com.topjohnwu.magisk",
-  "me.bmax.apatch", "com.rifsxd.ksunext", "com.sukisu",
+  "me.bmax.apatch", "com.rifsxd.ksunext", "com.sukisu", "com.android.externalstorage", "com.android.intentresolver",
 ];
 
 struct Cand {
@@ -116,8 +116,8 @@ fn swapMb(pid: i64) -> f64 {
   st.split_once("VmSwap:").map(|(_, v)| mb(atoi(v))).unwrap_or(0.0)
 }
 
-fn reclaimSupported(pid: i64) -> bool {
-  fsExists(&format!("/proc/{}/reclaim", pid))
+fn reclaimSupported() -> bool {
+  fsExists("/proc/self/reclaim")
 }
 
 fn mb(kb: i64) -> f64 {
@@ -128,7 +128,6 @@ fn elevatedMb(totalKb: i64) -> f64 {
   (mb(totalKb) * 0.22).clamp(384.0, 1536.0)
 }
 
-// How many of the largest-first sizes cover the shortage, at most one batch.
 fn batchLen(sizes: impl Iterator<Item = f64>, needMb: f64) -> usize {
   let mut freed = 0.0;
   sizes
@@ -293,17 +292,16 @@ impl Apps {
         continue;
       }
       let pid = atoi(&name);
-      // Before cmdline: reading it can pull another app's pages back from swap.
       if !cachedUser(pid) {
+        continue;
+      }
+      let size = rssMb(pid);
+      if size >= 0.0 && size + swapMb(pid) < minCloseMb {
         continue;
       }
       let Some(cmd) = fsRead(&format!("/proc/{}/cmdline", pid), pkgLen) else { continue };
       let pkg = cmd.split([':', '\n']).next().unwrap_or("");
       if !pkgValid(pkg) || self.isProtected(pkg) || pkg == gamePkg || out.iter().any(|c| c.pkg == pkg) {
-        continue;
-      }
-      let size = rssMb(pid);
-      if size >= 0.0 && size + swapMb(pid) < minCloseMb {
         continue;
       }
       let at = out.iter().position(|c| c.mb < size).unwrap_or(out.len());
@@ -334,23 +332,17 @@ impl Apps {
     let deep = self.ctl.state >= memHigh && !thrash;
     let mut pids = Vec::new();
     let mut total = 0.0;
-    let mut supported = false;
     for c in cand {
       if pids.len() >= maxCompact {
         break;
       }
-      if c.pid <= 0 || !reclaimSupported(c.pid) {
+      if c.pid <= 0 {
         continue;
       }
-      supported = true;
       if !self.recentlyCompacted(c.pid, now, gap, deep) {
         pids.push(c.pid);
         total += c.mb;
       }
-    }
-    if !cand.is_empty() && !supported && !self.ctl.noReclaimNoted {
-      self.ctl.noReclaimNoted = true;
-      logSuccess!("per-app reclaim is not supported by this kernel: cached apps are closed or left alone, never trimmed in place");
     }
     if pids.is_empty() {
       return;
@@ -423,9 +415,9 @@ impl Apps {
     if !doCompact && !doKill && !launch {
       return;
     }
-    let mut cand = self.collect(gamePkg);
-    // Without per-app reclaim, closing is the only way to free memory at launch.
-    let launchKill = launch && cand.first().map(|c| !reclaimSupported(c.pid)).unwrap_or(false);
+    let reclaim = reclaimSupported();
+    let mut cand = if doKill || launch || reclaim { self.collect(gamePkg) } else { Vec::new() };
+    let launchKill = launch && !reclaim && !cand.is_empty();
     if launchKill {
       cap = batchLen(cand.iter().filter(|c| !self.closed.contains(&c.pkg)).map(|c| c.mb), need);
       doKill = cap > 0;
@@ -444,7 +436,12 @@ impl Apps {
       self.ctl.killAt = now;
     }
     if doCompact {
-      self.compactRound(&cand, now, thrash);
+      if reclaim {
+        self.compactRound(&cand, now, thrash);
+      } else if !self.ctl.noReclaimNoted {
+        self.ctl.noReclaimNoted = true;
+        logSuccess!("per-app reclaim is not supported by this kernel: cached apps are closed or left alone, never trimmed in place");
+      }
       self.ctl.compactAt = now;
       if st >= memHigh {
         self.ctl.rounds += 1;
@@ -527,7 +524,6 @@ impl Apps {
       return;
     }
     self.unboost();
-    // The raw syscall returns 20 - nice, so -1 always means failure.
     let raw = unsafe { libc::syscall(libc::SYS_getpriority, libc::PRIO_PROCESS as libc::c_long, pid as libc::c_long) };
     if raw < 0 || unsafe { libc::setpriority(libc::PRIO_PROCESS as _, pid as libc::id_t, -10) } != 0 {
       return;

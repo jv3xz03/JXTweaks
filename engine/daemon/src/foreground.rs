@@ -7,6 +7,7 @@ use crate::cpu::maxProcs;
 use crate::util::*;
 
 const maxFg: usize = 16;
+const visibleAdjEnd: i64 = 200;
 
 const sources: [&str; 8] = [
   "/dev/cpuset/top-app/cgroup.procs",
@@ -110,6 +111,10 @@ fn procAlive(pkg: &str, pid: i64) -> bool {
   pid <= 1 || fsReadRaw(&format!("/proc/{}/cmdline", pid), pkgLen + 8).map(|c| c == pkg).unwrap_or(false)
 }
 
+fn procVisible(pid: i64) -> bool {
+  pid > 1 && fsRead(&format!("/proc/{}/oom_score_adj", pid), 16).map(|a| atoi(&a) < visibleAdjEnd).unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn fgWatchAway(plan: &PlanCfg, screen: &mut Screen, w: &mut ExitWatch, pkg: &str, pid: i64, otherGame: bool, now: i64) -> usize {
   let checks = plan.exitChecks.max(1);
@@ -120,6 +125,11 @@ pub fn fgWatchAway(plan: &PlanCfg, screen: &mut Screen, w: &mut ExitWatch, pkg: 
     return (w.dead >= checks) as usize;
   }
   w.dead = 0;
+  if procVisible(pid) {
+    w.miss = 0;
+    w.awayAt = 0;
+    return 0;
+  }
   if screen.isOff(now) {
     w.miss = 0;
     w.awayAt = 0;

@@ -262,6 +262,7 @@ fn sesStart(c: &mut Ctx, s: &mut Session, app: &FgApp, now: i64) {
     c.hasSf = frameProbe();
   }
   c.timeline.start(&s.pkg, nowMs());
+  c.report.start(&s.pkg, nowMs());
   logSuccess!("game detected: {} (pid {}, profile {})", app.pkg, app.pid, g.profile);
   c.notify.post(if !g.tweaks || c.plan.loaded { "Tweaks applied" } else { "Tweaks unavailable, no profile" }, &app.pkg);
   if g.dnd {
@@ -281,6 +282,7 @@ fn sesStart(c: &mut Ctx, s: &mut Session, app: &FgApp, now: i64) {
     s.ph = Phase::Warmup;
     s.ver = VerState::Pending;
   }
+  crate::report::write(c, s, "running");
 }
 
 fn sampleGameMemory(s: &mut Session) {
@@ -297,6 +299,7 @@ pub fn sesStop(c: &mut Ctx, s: &mut Session, why: &str) {
   if !s.active {
     return;
   }
+  crate::report::write(c, s, &format!("ended ({})", why));
   let blind = c.eng.blindCount();
   let left = c.eng.revertAll();
   c.frame.sessionEnd();
@@ -475,7 +478,10 @@ fn lockReport(c: &Ctx) {
   let Some(&last) = g.freqs.last().filter(|_| g.ok) else { return };
   let top = last as f64;
   let (Some(lo), Some(hi)) = (fsReadNum(&format!("{}/min_freq", g.dir)), fsReadNum(&format!("{}/max_freq", g.dir))) else { return };
-  if lo >= top && hi >= top {
+  let cur = gpuCurHz(g);
+  if lo >= top && hi >= top && cur > 0 && (cur as f64) < top {
+    logSuccess!("GPU limits set to {:.0} MHz but it runs at {:.0} MHz: the lock is not effective on this device", top / 1e6, cur as f64 / 1e6);
+  } else if lo >= top && hi >= top {
     logSuccess!("GPU locked at {:.0} MHz, the supported maximum", hi / 1e6);
   } else {
     logSuccess!("GPU runs {:.0} to {:.0} MHz, supported maximum is {:.0} MHz: the rest is held by this device", lo / 1e6, hi / 1e6, top / 1e6);
@@ -767,6 +773,9 @@ fn step(c: &mut Ctx, s: &mut Session, now: i64) {
   if c.plan.timeline {
     let t = c.therm.cpuTemp();
     c.timeline.tick(&s.pkg, t, now);
+    if let Some(v) = c.timeline.fresh.take() {
+      crate::report::add(c, s, v, now);
+    }
   }
   if !s.cfg.tweaks {
     return;

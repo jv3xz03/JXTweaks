@@ -17,6 +17,8 @@ abis="$ndkAbis riscv64:riscv64-linux-android x86:i686-linux-android x86_64:x86_6
 targetDir=${CARGO_TARGET_DIR:-$daemonDir/target}
 export CARGO_TARGET_DIR="$targetDir"
 export JX_VERSION="$version"
+toolchain=
+zygiskHeader=https://raw.githubusercontent.com/topjohnwu/zygisk-module-sample/master/module/jni/zygisk.hpp
 
 fail() {
   echo "build.sh: $1" >&2
@@ -99,6 +101,36 @@ buildAbi() {
   installBin "$abi" "$targetDir/$triple/release/jxdaemon"
 }
 
+buildZygisk() {
+  src=$engineDir/zygisk
+  if [ ! -f "$src/zygisk.hpp" ]; then
+    curl -fsSL "$zygiskHeader" -o "$src/zygisk.hpp" || fail "could not download zygisk.hpp, put it in engine/zygisk/"
+  fi
+  rm -rf "$projectDir/zygisk"
+  mkdir -p "$projectDir/zygisk"
+  cxx=clang++
+  [ -z "$toolchain" ] || cxx=$toolchain/clang++
+  for entry in $abis; do
+    abi=${entry%%:*}
+    triple=${entry##*:}
+    case $abi in
+      armeabi-v7a) target=armv7a-linux-androideabi$apiLevel ;;
+      riscv64) target=${triple}35 ;;
+      *) target=$triple$apiLevel ;;
+    esac
+    libFlags=
+    ndkLib=$PREFIX/$(echo "$triple" | sed 's/^armv7/arm/')/lib
+    [ -n "$toolchain" ] || [ ! -d "$ndkLib" ] || libFlags="-B$ndkLib -L$ndkLib"
+    if "$cxx" --target=$target $libFlags -shared -fPIC -std=c++17 -O2 -s -fvisibility=hidden -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib++ -o "$projectDir/zygisk/$abi.so" "$src/spoof.cpp"; then
+      echo "built zygisk $abi"
+    else
+      rm -f "$projectDir/zygisk/$abi.so"
+      echo "skipped zygisk $abi"
+    fi
+  done
+  [ -f "$projectDir/zygisk/arm64-v8a.so" ] || [ -f "$projectDir/zygisk/armeabi-v7a.so" ] || fail "zygisk compile failed for both ARM ABIs"
+}
+
 buildNdk() {
   ndk=${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}
   [ -n "$ndk" ] && [ -d "$ndk" ] || fail "set ANDROID_NDK_HOME to an Android NDK (r23 or newer)"
@@ -121,6 +153,7 @@ buildNdk() {
     cargo build --release --manifest-path "$daemonDir/Cargo.toml" --target "$triple" || fail "compile failed for ${entry%%:*} (missing target? rustup target add $triple)"
     installBin "${entry%%:*}" "$targetDir/$triple/release/jxdaemon" || fail "wrong architecture for ${entry%%:*}"
   done
+  buildZygisk
 }
 
 buildNative() {
@@ -148,6 +181,7 @@ buildNative() {
   echo "failed:${failed:- none}"
   [ -z "$hostFailed" ] || fail "compile failed for $hostFailed"
   [ -n "$built" ] || fail "no ABI could be built"
+  buildZygisk
 }
 
 packageModule() {
@@ -161,11 +195,12 @@ packageModule() {
     set -- "$@" "$binary"
   done
   [ $# -gt 0 ] || fail "no daemon binary in engine/bin, run: sh engine/build.sh daemon (NDK) or native (this device)"
+  ls "$projectDir"/zygisk/*.so > /dev/null 2>&1 || fail "no zygisk library, run daemon or native first"
   out=$projectDir/JXTweaks-$version.zip
   rm -f "$out"
   [ -f "$projectDir/webroot/banner.png" ] || fail "banner not found at webroot/banner.png"
   (cd "$projectDir" && zip -r -X -q "$out" module.prop customize.sh service.sh uninstall.sh games.txt LICENSE META-INF webroot \
-    engine/jxprofiler engine/profiles "$@") || fail "zip failed"
+    engine/jxprofiler engine/profiles zygisk "$@") || fail "zip failed"
   (cd "$projectDir" && zip -j -X -q "$out" webroot/banner.png) || fail "banner packaging failed"
   echo "created $out with: $*"
 }

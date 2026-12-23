@@ -14,7 +14,6 @@ By Jv3xz0
   const daemonCmd = modDir + '/engine/jxdaemon --data ' + dataDir;
   const profilerCmd = 'sh ' + modDir + '/engine/jxprofiler/jxprofiler.sh';
   const pkgPattern = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
-  const fallbackVersion = 'V1.5';
 
   const groupLabels = {
     cpuFloor: 'CPU frequency floor', cpuRate: 'CPU rate limit', topUclamp: 'Top-app utilization clamp',
@@ -69,20 +68,20 @@ By Jv3xz0
     error: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2h.01"/>',
     arrow: '<path d="M7 17L17 7M7 7h10v10"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
-    copy: '<rect x="8.5" y="8.5" width="11" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H7A2.5 2.5 0 0 0 4.5 6v8A2.5 2.5 0 0 0 7 16.5h1.5"/>',
-    refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>'
+    copy: '<rect x="8.5" y="8.5" width="11" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H7A2.5 2.5 0 0 0 4.5 6v8A2.5 2.5 0 0 0 7 16.5h1.5"/>'
   };
   const icon = (name) => '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + icons[name] + '</svg>';
   const chevron = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
   const na = '<span class="na">Not available</span>';
   const isNum = (v) => typeof v === 'number' && isFinite(v);
+  const frameStats = (f) => (f && f.ok !== false && isNum(f.fps) ? f : null);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const clamp = (v) => Math.max(0, Math.min(100, v));
   const pad2 = (n) => (n < 10 ? '0' : '') + n;
   const fixed = (v, d, unit) => (isNum(v) ? esc(v.toFixed(d)) + (unit ? '<small>' + esc(unit) + '</small>' : '') : na);
   const text = (v, d, unit) => (isNum(v) ? esc(v.toFixed(d)) + (unit ? ' ' + esc(unit) : '') : na);
   const freq = (khz) => (isNum(khz) && khz > 0 ? (khz >= 1000000 ? (khz / 1e6).toFixed(2) + ' GHz' : Math.round(khz / 1000) + ' MHz') : null);
-  const hzText = (hz) => (isNum(hz) && hz > 0 ? Math.round(hz / 1000) + ' MHz' : null);
+  const hzText = (hz) => (isNum(hz) && hz > 0 ? Math.round(hz / 1e6) + ' MHz' : null);
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
   const kv = (rows) => '<dl class="kv">' + rows.map((r) => '<div><dt>' + esc(r[0]) + '</dt><dd>' + r[1] + '</dd></div>').join('') + '</dl>';
   const val = (v) => (v === null || v === undefined || v === '' ? na : esc(v));
@@ -179,7 +178,7 @@ By Jv3xz0
   }
 
   function pacingBody(a, idle) {
-    const f = a.latest && a.latest.ok ? a.latest : (a.baseline && a.baseline.ok ? a.baseline : null);
+    const f = frameStats(a.latest) || frameStats(a.baseline);
     if (!f) return '<p>No frame data yet. Play a configured game to measure frame pacing.</p>';
     return (idle ? '<p>Last game session</p>' : '') + ruler(f) + metrics(a.baseline, a.latest);
   }
@@ -348,23 +347,20 @@ By Jv3xz0
     const rows = [
       ['Profile', (s.profile && s.profile.active && s.profile.active !== 'none') ? esc(cap(s.profile.active)) : 'None'],
       ['Tweaks', t.applied ? (groups.length ? esc(groups.join(', ')) : 'Applied') : 'Not applied'],
-      ['Thermal throttling', t.thermalOff ? 'Disabled' : 'Stock'],
+      ['Thermal throttling', t.thermalOff ? '<span class="tag warn">Disabled</span>' : 'Stock'],
       ['Do not disturb', t.dnd ? 'On' : 'Off']
     ];
     if (t.unverifiedWrites) rows.push(['Writes without readback', esc(t.unverifiedWrites)]);
-    return '<section class="homeSection" data-key="state"><h2 class="sectionTitle">Current state</h2><div class="stateHead"><div class="stateText"><h2 class="stateTitle">' +
+    return '<section class="homeSection" data-key="state"><div class="stateHead"><div class="stateText"><h2 class="stateTitle">' +
       esc(title) + '</h2><p class="stateSub">' + esc(sub) + '</p></div>' + tag + '</div>' +
       (note ? '<p class="stateHint">' + esc(note) + '</p>' : '') + kv(rows) + '</section>';
   }
 
-  function liveBody(s) {
+  function liveBody(s, fps) {
     s = s || {};
     const cpu = s.cpu || {};
     const gpu = s.gpu || {};
     const bat = s.battery || {};
-    const a = s.analysis || {};
-    const fps = a.latest && a.latest.ok ? a.latest.fps : null;
-    const refresh = a.latest && a.latest.ok && isNum(a.latest.periodMs) && a.latest.periodMs > 0 ? 1000 / a.latest.periodMs : 60;
     const tempHasCpu = isNum(cpu.tempC);
     const tempHasGpu = isNum(gpu.tempC);
     const tempHasBat = isNum(bat.tempC);
@@ -379,7 +375,7 @@ By Jv3xz0
     const cells =
       reading('CPU', fixed(cpu.utilPct, 0, '%'), cpu.utilPct, isNum(cpu.utilPct) ? '' : 'No CPU data') +
       reading('GPU', fixed(gpu.utilPct, 0, '%'), gpu.utilPct, hzText(gpu.curHz) ? esc(hzText(gpu.curHz)) : (isNum(gpu.utilPct) ? '' : 'No GPU data')) +
-      reading('Frame rate', fixed(fps, 0, 'fps'), isNum(fps) ? fps / refresh * 100 : null, isNum(fps) ? 'Target ' + Math.round(refresh) + ' Hz' : 'No frame data') +
+      reading('Frame rate', fixed(fps, 0, 'fps'), isNum(fps) ? fps / 120 * 100 : null, 'WebUI') +
       reading(mainTempLabel, fixed(mainTemp, 1, '°C'), isNum(mainTemp) ? clamp(mainTemp) : null, tempParts.join(', ') || (mainTemp === null ? 'No temperature data' : '')) +
       reading('Battery', batVal, isNum(bat.levelPct) && bat.levelPct >= 0 ? clamp(bat.levelPct) : null, batSub);
     return '<section class="homeSection" data-key="live"><h2 class="sectionTitle">Live readings</h2><div class="readings">' + cells + '</div>' +
@@ -397,10 +393,8 @@ By Jv3xz0
     const rows = [['Model', model], ['SoC', soc], ['GPU', gpu], ['Android', android]];
     const grid = rows.map((r) => '<div class="devItem"><span class="devLabel">' + esc(r[0]) + '</span><span class="devValue">' +
       (r[1] ? esc(r[1]) : 'Unavailable') + '</span></div>').join('');
-    const copyRow = (label, value) => value
-      ? '<button type="button" class="copyRow" data-copy="' + esc(value) + '" data-copy-label="' + esc(label) + '"><span class="copyTop"><span class="devLabel">' + esc(label) +
-        '</span><span class="copyHint">Tap to copy</span></span><span class="copyValue">' + esc(value) + '</span></button>'
-      : '<div class="copyRow"><span class="copyTop"><span class="devLabel">' + esc(label) + '</span></span><span class="copyValue na">Unavailable</span></div>';
+    const copyRow = (label, value) => '<div class="copyRow"><span class="copyTop"><span class="devLabel">' + esc(label) + '</span></span><span class="copyValue' +
+      (value ? '' : ' na') + '">' + (value ? esc(value) : 'Unavailable') + '</span></div>';
     return '<section class="homeSection" data-key="device"><h2 class="sectionTitle">Device</h2><div class="deviceGrid">' + grid + '</div>' +
       copyRow('Kernel', kernel) + copyRow('Fingerprint', fp) + '</section>';
   }
@@ -409,14 +403,15 @@ By Jv3xz0
     info = info || {};
     const offline = !s || s.running === false;
     const dev = (s && s.device) || {};
-    const version = info.moduleVersion || fallbackVersion;
-    const banner = '<div class="homeBanner"><img src="banner.png" alt="JX Tweaks banner"></div>';
+    const version = info.moduleVersion || '';
+    const versionLabel = version ? esc(version) : 'Version unavailable';
+    const banner = '<div class="homeBanner"><img src="banner.png" alt="" width="1672" height="941" decoding="async"><span class="bannerVersion">' + versionLabel + '</span></div>';
     const stateSec = offline
-      ? '<section class="homeSection" data-key="state"><h2 class="sectionTitle">Current state</h2><h2 class="stateTitle">Service stopped</h2><p class="stateHint">Start JX Tweaks from the module manager or reboot.</p></section>'
+      ? '<section class="homeSection" data-key="state"><h2 class="sectionTitle">Current state</h2><h2 class="stateTitle">Service stopped</h2><p class="stateHint">Start the service from the module manager or reboot.</p></section>'
       : liveState(s, info);
-    const liveSec = liveBody(offline ? {} : s);
+    const liveSec = liveBody(offline ? {} : s, info.uiFps);
     const devSec = deviceSection(offline ? {} : s, info, dev);
-    const foot = '<section class="homeSection" data-key="about"><p class="versionLine">Version ' + esc(version) + '</p>' +
+    const foot = '<section class="homeSection" data-key="about">' +
       '<a class="telegramRow supportCard" href="https://t.me/jxmodules" target="_blank" rel="noopener noreferrer" aria-label="Join the Telegram channel">Join the Telegram channel' + icon('arrow') + '</a></section>';
     return banner + stateSec + liveSec + devSec + foot;
   }
@@ -428,7 +423,7 @@ By Jv3xz0
     const a = s.analysis || {};
     open = open || {};
     const pts = parseTimeline(timeline);
-    const hasFrames = !!(a.latest && a.latest.ok) || !!(a.baseline && a.baseline.ok);
+    const hasFrames = !!(frameStats(a.latest) || frameStats(a.baseline));
     const findings = a.findings || [];
     const hasBottleneck = findings.length > 0 || (a.trials || []).length > 0 || !!a.measured;
     const hasInter = hasInterference(a);
@@ -512,23 +507,23 @@ By Jv3xz0
     return Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
   }
 
-  function toggleRow(act, title, hint, on, disabled, warnHint) {
-    return '<button type="button" class="sheetRow pressable" role="switch" data-act="' + act + '" aria-checked="' + (on ? 'true' : 'false') + '"' + (disabled ? ' disabled' : '') + '>' +
+  function toggleRow(act, title, hint, on, disabled, warnHint, flash) {
+    return '<button type="button" class="sheetRow pressable' + (flash ? ' toggled' : '') + '" role="switch" data-act="' + act + '" aria-checked="' + (on ? 'true' : 'false') + '"' + (disabled ? ' disabled' : '') + '>' +
       '<span class="sheetRowText"><span class="sheetRowTitle">' + esc(title) + '</span>' +
       (hint ? '<span class="sheetRowHint' + (warnHint ? ' warn' : '') + '">' + esc(hint) + '</span>' : '') +
       '</span><span class="switch" aria-hidden="true"></span></button>';
   }
 
-  function downscaleBlock(pkg, cur, ds) {
+  function downscaleBlock(pkg, cur, ds, flash) {
     const info = ds || {};
     const lim = dsLimits(ds);
     const off = info.available === false && !cur.downscale;
     const own = info.state === 'failed' && info.package === pkg && info.reason;
-    let hint = 'Applied at launch, the game restarts once';
+    let hint = 'Applies from the next game start';
     if (off) hint = 'Not supported on this device';
     else if (own) hint = info.reason;
     else if (info.available && (info.min > scaleMin || (info.max && info.max < scaleMax))) hint = 'This device accepts ' + scaleX(info.min) + ' to ' + scaleX(info.max);
-    let html = toggleRow('downscale', 'Enable downscaling', hint, !!cur.downscale, off, !!own);
+    let html = toggleRow('downscale', 'Enable downscaling', hint, !!cur.downscale, off, !!own, flash);
     if (!cur.downscale) return html;
     const v = snapScale(cur.downscale, lim.min, lim.max);
     const frac = dsFrac(v, lim.min, lim.max);
@@ -537,7 +532,7 @@ By Jv3xz0
       const left = (dsFrac(t, lim.min, lim.max) * 100).toFixed(2);
       ticks += '<i class="' + (t === v ? 'on' : '') + '" data-v="' + t + '" style="left:' + left + '%"></i>';
     }
-    html += '<div class="sheetBlock dsBlock"><div class="dsHead"><span>Resolution scale</span><b class="dsValue">' + scaleX(v) + '</b></div>' +
+    html += '<div class="sheetBlock dsBlock" data-key="downscale"><div class="dsHead"><span>Resolution scale</span><b class="dsValue">' + scaleX(v) + '</b></div>' +
       '<div class="dsSlider"><div class="dsTrack"><i style="transform:scaleX(' + frac.toFixed(3) + ')"></i></div>' +
       '<input type="range" class="dsRange" min="' + lim.min + '" max="' + lim.max + '" step="' + lim.step + '" value="' + v +
       '" aria-label="Downscale multiplier" aria-valuetext="' + scaleX(v) + '"></div>' +
@@ -546,12 +541,15 @@ By Jv3xz0
     return html;
   }
 
+  let warnTimer = 0;
+
   function profileBlock(cur) {
     const idx = Math.max(0, profiles.indexOf(cur.profile));
-    return '<div class="sheetBlock"><span class="blockTitle">Profile</span><div class="seg segFull profileSeg" style="--count:2;--seg-index:' + idx + '" role="radiogroup" aria-label="Profile">' +
+    const warn = warnTimer && !cur.tweaks;
+    return '<div class="sheetBlock" data-key="profile"><span class="blockTitle">Profile</span><div class="seg segFull profileSeg"' + (cur.tweaks ? '' : ' aria-disabled="true"') + ' style="--count:2;--seg-index:' + idx + '" role="radiogroup" aria-label="Profile">' +
       '<span class="segThumb" aria-hidden="true"></span>' +
       profiles.map((p) => '<button type="button" role="radio" data-act="profile" data-profile="' + p + '" aria-checked="' + (cur.profile === p ? 'true' : 'false') + '">' + cap(p) + '</button>').join('') +
-      '</div><p class="blockHint">' + esc(profileNotes[cur.profile] || '') + '</p></div>';
+      '</div><p class="blockHint' + (warn ? ' warn' : '') + '">' + esc(warn ? 'Enable Tweaks to change profile!' : profileNotes[cur.profile] || '') + '</p></div>';
   }
 
   function refreshBlock(pkg, cur, rf) {
@@ -574,7 +572,7 @@ By Jv3xz0
     if (usable) {
       chips += unique.map((r) => '<button type="button" class="chip pressable" data-act="refresh" data-value="' + r + '" aria-pressed="' + (chosen === r ? 'true' : 'false') + '">' + esc(r) + ' Hz</button>').join('');
     }
-    return '<div class="sheetBlock"><span class="blockTitle">Refresh rate</span><div class="chips" role="group" aria-label="Lock refresh rate">' + chips + '</div>' +
+    return '<div class="sheetBlock" data-key="refresh"><span class="blockTitle">Refresh rate</span><div class="chips" role="group" aria-label="Lock refresh rate">' + chips + '</div>' +
       '<p class="blockHint' + (warn ? ' warn' : '') + '">' + esc(hint) + '</p></div>';
   }
 
@@ -646,9 +644,14 @@ By Jv3xz0
   }
 
   function renderLog(entries, filter, error) {
-    if (error) return '<div class="logs"><div class="empty">' + icon('error') + '<span class="emptyTitle">Could not load debug logs</span><span class="emptyHint">Refresh to try again.</span></div></div>';
+    if (error) return '<div class="logs"><div class="empty">' + icon('error') + '<span class="emptyTitle">Could not load debug logs</span><span class="emptyHint">Logs retry automatically.</span></div></div>';
     const list = entries.filter((e) => filter === 'all' || e.level === filter);
-    if (!list.length) return '<div class="logs"><div class="empty">' + icon('terminal') + '<span class="emptyTitle">No log entries yet</span><span class="emptyHint">Logs appear here after JX Tweaks runs during a game.</span></div></div>';
+    if (!list.length) {
+      const filtered = entries.length > 0;
+      return '<div class="logs"><div class="empty">' + icon('terminal') + '<span class="emptyTitle">' +
+        (filtered ? 'No matching log entries' : 'No log entries yet') + '</span><span class="emptyHint">' +
+        (filtered ? 'Try another filter.' : 'Logs appear here after the service runs during a game.') + '</span></div></div>';
+    }
     const groups = [];
     const byKey = {};
     list.forEach((e) => {
@@ -679,11 +682,11 @@ By Jv3xz0
     debug: ['Debug']
   };
 
-  function exec(cmd) {
+  function exec(cmd, ms = 10000) {
     return new Promise((resolve, reject) => {
       if (!hostAvailable()) { reject(new Error('host')); return; }
       const name = 'jxExec' + Date.now() + '_' + (callbackSeq++);
-      const timer = setTimeout(() => { window[name] = () => { delete window[name]; }; reject(new Error('timeout')); }, 10000);
+      const timer = setTimeout(() => { window[name] = () => { delete window[name]; }; reject(new Error('timeout')); }, ms);
       window[name] = (errno, stdout, stderr) => { clearTimeout(timer); delete window[name]; resolve({ errno, stdout: stdout || '', stderr: stderr || '' }); };
       try { ksu.exec(cmd, '{}', name); } catch (e) { clearTimeout(timer); delete window[name]; reject(e); }
     });
@@ -693,12 +696,12 @@ By Jv3xz0
   const $ = (id) => document.getElementById(id);
   const state = {
     tab: 'home', status: null, statusLoaded: false, raw: '', timeline: '',
-    open: {}, apps: [], cfg: {}, appFilter: 'user', query: '', appLimit: 80, appsVisibleCount: 0,
-    icons: false, logs: [], logFilter: 'all', busy: false, tick: 0,
-    appsLoaded: false, appsError: false, appsSkel: false, appsSkelTimer: null, appsHtml: '', drawn: '',
-    logsLoaded: false, logsError: false, logsSkel: false, logsSkelTimer: null, logRaw: null,
-    homeLoaded: false, homeSkel: false, homeSkelTimer: null,
-    analysisSkel: false, analysisSkelTimer: null,
+    open: {}, apps: [], cfg: {}, appFilter: 'user', query: '', appLimit: 80, appsVisibleCount: 0, toggleFlash: null,
+    icons: false, logs: [], logFilter: 'all', busy: false, tick: 0, labels: {}, labelsTried: {},
+    appsLoaded: false, appsLoading: false, appsError: false, appsHtml: '', drawn: '',
+    logsLoaded: false, logsLoading: false, logsError: false, logRaw: null, logsHtml: '',
+    homeLoaded: false, homeHtml: '', uiFps: null,
+    analysisHtml: '', zygisk: false, spoof: {}, spoofOpen: false, spoofQuery: '', boxloot: false,
     info: {}, scroll: { home: 0, games: 0, debug: 0 },
     sheetPkg: null, sheetConfirmThermal: false, frozenOrder: null, historyPushed: false, sheetScrollY: 0, sheetReturnFocus: null
   };
@@ -745,10 +748,26 @@ By Jv3xz0
     for (let i = 0; i < list.length; i++) list[i].classList.add('pressable');
   }
 
+  const skelSelector = '.skel, .homeSkeleton, .analysisSkeleton';
+
+  function handoff(el, next) {
+    const skel = el.firstElementChild;
+    if (reduceMotion || !skel || !skel.matches(skelSelector) || el.closest('[hidden]') ||
+      (next.firstElementChild && next.firstElementChild.matches(skelSelector))) return;
+    const ghost = document.createElement('div');
+    ghost.className = 'skelGhost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.appendChild(skel);
+    el.before(ghost);
+    el.classList.add('reveal');
+    setTimeout(() => { ghost.remove(); el.classList.remove('reveal'); }, 300);
+  }
+
   function patch(el, html) {
     if (!el) return;
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
+    handoff(el, tpl.content);
     sync(el, tpl.content);
     markPressable(el);
   }
@@ -777,12 +796,24 @@ By Jv3xz0
     toast.timer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
+  function resolveLabel(pkg) {
+    if (!pkg || state.labels[pkg] || state.labelsTried[pkg]) return state.labels[pkg] || '';
+    state.labelsTried[pkg] = true;
+    if (typeof ksu === 'undefined' || !ksu || typeof ksu.getPackagesInfo !== 'function' || !pkgPattern.test(pkg)) return '';
+    try {
+      const info = JSON.parse(ksu.getPackagesInfo(JSON.stringify([pkg])));
+      const item = (info || []).find((i) => i.packageName === pkg);
+      if (item && item.appLabel) state.labels[pkg] = String(item.appLabel);
+    } catch (e) {}
+    return state.labels[pkg] || '';
+  }
+
   function gameDisplayName(pkg) {
     if (!pkg) return '';
     for (let i = 0; i < state.apps.length; i++) {
       if (state.apps[i].pkg === pkg) return appDisplayName(state.apps[i]);
     }
-    return pkgDisplayName(pkg);
+    return state.labels[pkg] || resolveLabel(pkg) || pkgDisplayName(pkg);
   }
 
   function statusText() {
@@ -806,7 +837,7 @@ By Jv3xz0
   }
 
   function homeInfo() {
-    const info = Object.assign({}, state.info);
+    const info = Object.assign({ uiFps: state.uiFps }, state.info);
     const s = state.status;
     const g = s && s.game;
     if (g && g.state && g.state !== 'idle') {
@@ -816,23 +847,26 @@ By Jv3xz0
     return info;
   }
 
+  function sampleFps() {
+    let start;
+    let frames = 0;
+    const tick = (now) => {
+      if (start === undefined) start = now;
+      else frames++;
+      if (now - start < 250) return requestAnimationFrame(tick);
+      state.uiFps = frames * 1000 / (now - start);
+      if (state.tab === 'home') drawHome();
+    };
+    requestAnimationFrame(tick);
+  }
+
   function drawHome() {
-    if (state.homeLoaded) {
-      clearTimeout(state.homeSkelTimer);
-      state.homeSkelTimer = null;
-      state.homeSkel = false;
-      patch($('home'), renderHome(state.status, homeInfo()));
-    } else if (state.homeSkel) {
-      patch($('home'), homeSkeleton());
-    }
-    if (!state.homeLoaded && hostAvailable() && !state.homeSkel && !state.homeSkelTimer) {
-      state.homeSkelTimer = setTimeout(() => {
-        state.homeSkelTimer = null;
-        if (!state.homeLoaded) {
-          state.homeSkel = true;
-          drawHome();
-        }
-      }, 200);
+    const html = state.homeLoaded
+      ? renderHome(state.status, homeInfo())
+      : (hostAvailable() ? homeSkeleton() : '');
+    if (html && html !== state.homeHtml) {
+      state.homeHtml = html;
+      patch($('home'), html);
     }
     renderLive();
   }
@@ -840,43 +874,21 @@ By Jv3xz0
   function drawAnalysis() {
     const content = state.status
       ? renderAnalysis(state.status, state.open, state.timeline)
-      : '<div class="notice"><h2>Service stopped</h2><p>Start JX Tweaks from the module manager or reboot to see analysis.</p></div>';
-    if (state.statusLoaded) {
-      clearTimeout(state.analysisSkelTimer);
-      state.analysisSkelTimer = null;
-      state.analysisSkel = false;
-      patch($('analysis'), content);
-    } else if (state.analysisSkel) {
-      patch($('analysis'), analysisSkeleton());
-    }
-    if (!state.statusLoaded && hostAvailable() && !state.analysisSkel && !state.analysisSkelTimer) {
-      state.analysisSkelTimer = setTimeout(() => {
-        state.analysisSkelTimer = null;
-        if (!state.statusLoaded) {
-          state.analysisSkel = true;
-          drawAnalysis();
-        }
-      }, 200);
+      : '<div class="notice"><h2>Service stopped</h2><p>Start the service from the module manager or reboot to see analysis.</p></div>';
+    const html = state.statusLoaded ? content : (hostAvailable() ? analysisSkeleton() : '');
+    if (html && html !== state.analysisHtml) {
+      state.analysisHtml = html;
+      patch($('analysis'), html);
     }
   }
 
   function drawLogs() {
-    if (state.logsLoaded) {
-      clearTimeout(state.logsSkelTimer);
-      state.logsSkelTimer = null;
-      state.logsSkel = false;
-      patch($('logList'), renderLog(state.logs, state.logFilter, state.logsError));
-    } else if (state.logsSkel) {
-      patch($('logList'), logSkeleton(6));
-    }
-    if (!state.logsLoaded && hostAvailable() && !state.logsSkel && !state.logsSkelTimer) {
-      state.logsSkelTimer = setTimeout(() => {
-        state.logsSkelTimer = null;
-        if (!state.logsLoaded) {
-          state.logsSkel = true;
-          drawLogs();
-        }
-      }, 200);
+    const html = state.logsLoaded
+      ? renderLog(state.logs, state.logFilter, state.logsError)
+      : (hostAvailable() ? logSkeleton(6) : '');
+    if (html && html !== state.logsHtml) {
+      state.logsHtml = html;
+      patch($('logList'), html);
     }
   }
 
@@ -911,26 +923,31 @@ By Jv3xz0
 
   async function refreshStatus() {
     if (state.busy || !hostAvailable()) return;
+    const first = !state.statusLoaded;
     state.busy = true;
+    let changed = false;
     try {
       const r = await ctl('status');
-      const line = state.open.timeline && state.tab === 'debug' ? (await ctl('timeline')).stdout : state.timeline;
+      const line = state.tab === 'debug' ? (await ctl('timeline')).stdout : state.timeline;
       if (r.stdout !== state.raw || line !== state.timeline) {
         state.timeline = line;
         state.raw = r.stdout;
         const s = JSON.parse(r.stdout);
         state.status = s && s.running ? s : null;
-        drawTab();
-        if (state.tab === 'games' && appsKey() !== state.drawn) drawApps();
+        if (state.status && state.status.game && state.status.game.state !== 'idle') resolveLabel(state.status.game.package || state.status.game.foreground);
+        changed = true;
       }
     } catch (e) {
       state.raw = '';
       state.status = null;
-      drawTab();
+      changed = true;
     }
     state.busy = false;
     state.statusLoaded = true;
-    if (state.tab === 'debug') drawAnalysis();
+    if (changed || first) {
+      drawTab();
+      if (state.tab === 'games' && appsKey() !== state.drawn) drawApps();
+    }
     renderLive();
   }
 
@@ -943,17 +960,6 @@ By Jv3xz0
     const r = rfInfo() || {};
     return (r.available === true) + ':' + (r.rates || []).join('/') + ':' + (r.state === 'failed' ? r.package + r.reason : '') + ':' + runningPkg() + ':' + thermalOk() + ':' + (d.available !== false) + ':' + (d.min || '') + '-' + (d.max || '') + ':' + (d.state === 'failed' ? d.package + d.reason : '');
   };
-
-  function scheduleAppsSkeleton() {
-    if (!hostAvailable() || state.appsLoaded || state.appsSkel || state.appsSkelTimer) return;
-    state.appsSkelTimer = setTimeout(() => {
-      state.appsSkelTimer = null;
-      if (!state.appsLoaded) {
-        state.appsSkel = true;
-        drawApps();
-      }
-    }, 200);
-  }
 
   function currentList() {
     if (state.sheetPkg && state.frozenOrder) {
@@ -973,7 +979,7 @@ By Jv3xz0
     const countEl = $('appCount');
     if (!state.appsLoaded) {
       countEl.textContent = '';
-      if (state.appsSkel) {
+      if (hostAvailable()) {
         const content = appListSkeleton();
         if (content !== state.appsHtml) {
           state.appsHtml = content;
@@ -983,7 +989,6 @@ By Jv3xz0
         state.appsHtml = '';
         patch($('appList'), '');
       }
-      scheduleAppsSkeleton();
       state.drawn = appsKey();
       return;
     }
@@ -1022,6 +1027,8 @@ By Jv3xz0
   }
 
   async function loadApps() {
+    if (state.appsLoading) return;
+    state.appsLoading = true;
     progress(true);
     try {
       const r = await exec(profilerCmd + ' apps');
@@ -1029,9 +1036,14 @@ By Jv3xz0
       state.appsError = false;
       if (typeof ksu.getPackagesInfo === 'function' && state.apps.length) {
         try {
-          const info = JSON.parse(ksu.getPackagesInfo(JSON.stringify(state.apps.map((a) => a.pkg))));
+          const info = [];
+          for (let i = 0; i < state.apps.length; i += 10) {
+            await new Promise((r) => setTimeout(r));
+            info.push(...JSON.parse(ksu.getPackagesInfo(JSON.stringify(state.apps.slice(i, i + 10).map((a) => a.pkg)))));
+          }
           const labels = new Map(info.map((i) => [i.packageName, i.appLabel]));
           state.apps.forEach((a) => { if (labels.get(a.pkg)) a.label = labels.get(a.pkg); });
+          info.forEach((i) => { if (i.packageName && i.appLabel) state.labels[i.packageName] = String(i.appLabel); });
           state.icons = true;
         } catch (e) {
           state.icons = false;
@@ -1042,15 +1054,13 @@ By Jv3xz0
       toast('Could not list installed apps');
     }
     state.appsLoaded = true;
-    clearTimeout(state.appsSkelTimer);
-    state.appsSkelTimer = null;
-    state.appsSkel = false;
     await loadCfg();
     await autoEnable();
     state.appsHtml = '';
     drawApps();
     renderLive();
     if (state.tab === 'home') drawHome();
+    state.appsLoading = false;
     progress(false);
   }
 
@@ -1065,9 +1075,9 @@ By Jv3xz0
         if (!list.has(pkg) || done.has(pkg)) continue;
         if (!state.cfg[pkg]) {
           const thermal = thermalOk();
-          const res = await ctl('set ' + pkg + ' 1 0 balanced ' + (thermal ? 1 : 0));
+          const res = await ctl('set ' + pkg + ' 1 0 performance ' + (thermal ? 1 : 0));
           if (res.stdout.trim() !== 'ok') continue;
-          state.cfg[pkg] = { tweaks: true, dnd: false, profile: 'balanced', thermal, downscale: 0, refresh: 0 };
+          state.cfg[pkg] = { tweaks: true, dnd: false, profile: 'performance', thermal, downscale: 0, refresh: 0 };
         }
         await exec('echo ' + pkg + ' >> ' + marker);
       }
@@ -1107,14 +1117,24 @@ By Jv3xz0
     refreshStatus();
   }
 
-  async function loadLogs(manual) {
-    const btn = $('logRefresh');
-    if (manual) { progress(true); btn.setAttribute('aria-busy', 'true'); }
+  async function loadLogs(showProgress) {
+    if (!hostAvailable()) {
+      state.logsLoaded = true;
+      state.logs = [];
+      state.logsError = false;
+      state.logRaw = null;
+      drawLogs();
+      return;
+    }
+    if (state.logsLoading) return;
+    state.logsLoading = true;
+    if (showProgress) progress(true);
     try {
       let r = await exec(daemonCmd + ' log 300');
       if (!r.stdout.trim()) r = await exec('tail -n 300 ' + dataDir + '/jx.log');
       if (state.logsLoaded && r.stdout === state.logRaw) {
-        if (manual) { progress(false); btn.removeAttribute('aria-busy'); }
+        state.logsLoading = false;
+        if (showProgress) progress(false);
         return;
       }
       state.logRaw = r.stdout;
@@ -1125,11 +1145,9 @@ By Jv3xz0
       if (!state.logsLoaded) { state.logs = []; state.logsError = true; }
     }
     state.logsLoaded = true;
-    clearTimeout(state.logsSkelTimer);
-    state.logsSkelTimer = null;
-    state.logsSkel = false;
     drawLogs();
-    if (manual) { progress(false); btn.removeAttribute('aria-busy'); }
+    state.logsLoading = false;
+    if (showProgress) progress(false);
   }
 
   function copyText(body, okMsg) {
@@ -1147,33 +1165,57 @@ By Jv3xz0
     else legacy();
   }
 
-  function copyLog() {
-    const rows = state.logs.filter((e) => state.logFilter === 'all' || e.level === state.logFilter);
-    const body = rows.map((e) => fullStamp(e.t) + '  ' + (e.level === 'E' ? 'Error' : 'Succeeded') + '  ' + e.msg).join('\n');
-    copyText(body, rows.length ? 'Copied ' + rows.length + ' log line' + (rows.length === 1 ? '' : 's') : 'Nothing to copy');
+  function logBody(entries) {
+    return entries.map((e) => fullStamp(e.t) + '  ' + (e.level === 'E' ? 'Error' : 'Succeeded') + '  ' + e.msg).join('\n');
   }
 
+  function copyLog() {
+    const rows = state.logs.filter((e) => state.logFilter === 'all' || e.level === state.logFilter);
+    copyText(logBody(rows), rows.length ? 'Copied ' + rows.length + ' log line' + (rows.length === 1 ? '' : 's') : 'Nothing to copy');
+  }
+
+  async function shareLogs() {
+    if (!hostAvailable()) { toast('Open from the root manager to share'); return; }
+
+    const src = dataDir + '/BUGREPORT.txt';
+    const script = [
+      'u=content://media/external/file',
+      'w="_data LIKE \'%/Download/JXTweaks/%\'"',
+      'content delete --uri $u --where "$w"',
+      'if [ $(getprop ro.build.version.sdk) -ge 29 ]; then p=relative_path:s:Download/JXTweaks/; else p=_data:s:/storage/emulated/0/Download/JXTweaks/BUGREPORT.txt; fi',
+      'content insert --uri $u --bind _display_name:s:BUGREPORT.txt --bind mime_type:s:text/plain --bind $p',
+      'f=$u/$(content query --uri $u --projection _id --where "$w" | sed -n "s/.*_id=//p" | tail -n 1)',
+      'content write --uri $f && content read --uri $f | grep -q . || exit 3',
+      'am start -a android.intent.action.SEND -t text/plain -d $f --eu android.intent.extra.STREAM $f --grant-read-uri-permission || exit 4',
+      '(sleep 600; content delete --uri $u --where "$w") > /dev/null 2>&1 < /dev/null &'
+    ].join('\n');
+    const button = $('logShare');
+    button.disabled = true;
+    try {
+      const res = await exec('[ -s ' + src + ' ] || exit 2; cat ' + src + " | su 2000 -c '" + script.replace(/'/g, "'\\''") + "'", 20000);
+      if (res.errno === 2) toast('No report yet. Play a game first');
+      else if (res.errno !== 0 || /^Error/m.test(res.stderr)) toast('Share failed');
+    } catch (e) {
+      toast('Share failed');
+    } finally {
+      button.disabled = false;
+    }
+  }
   function setTab(tab) {
     const tabs = ['home', 'games', 'debug'];
     if (tabs.indexOf(tab) < 0 || state.tab === tab) return;
-    const previousIndex = tabs.indexOf(state.tab);
     state.scroll[state.tab] = window.scrollY || window.pageYOffset || 0;
     state.tab = tab;
     document.body.dataset.tab = tab;
+    document.querySelectorAll('.skelGhost').forEach((n) => n.remove());
     ['home', 'games', 'debug'].forEach((t) => { $(t).hidden = t !== tab; });
     document.querySelectorAll('.tabs button[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
-    const panel = $(tab);
-    panel.classList.remove('tabLeft', 'tabRight');
-    if (!reduceMotion) {
-      void panel.offsetWidth;
-      panel.classList.add(tabs.indexOf(tab) > previousIndex ? 'tabRight' : 'tabLeft');
-      setTimeout(() => panel.classList.remove('tabLeft', 'tabRight'), 240);
-    }
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     $('pageTitle').textContent = tabInfo[tab][0];
     if (tab === 'home') { drawHome(); refreshStatus(); loadInfo('live'); }
     if (tab === 'games') {
-      if (!state.appsLoaded) { state.appsHtml = ''; drawApps(); loadApps(); } else drawApps();
+      drawApps();
+      if (!state.appsLoaded) setTimeout(loadApps, 250);
       refreshStatus();
     }
     if (tab === 'debug') {
@@ -1183,7 +1225,7 @@ By Jv3xz0
       refreshStatus();
     }
     const target = state.scroll[tab] || 0;
-    if (target) window.scrollTo(0, target); else window.scrollTo(0, 0);
+    window.scrollTo(0, target);
   }
 
   function setSegIndex(container, b, attr) {
@@ -1217,19 +1259,17 @@ By Jv3xz0
       d.open = opening;
       return;
     }
-    body.getAnimations().forEach((a) => a.cancel());
+    if (body.getAnimations) body.getAnimations().forEach((a) => a.cancel());
+    else if (body._jxAnim) body._jxAnim.cancel();
     if (opening) d.open = true;
     const target = opening ? body.scrollHeight : 0;
     const anim = body.animate([{ height: from + 'px' }, { height: target + 'px' }], { duration: 260, easing: emphasized, fill: 'both' });
+    body._jxAnim = anim;
     anim.onfinish = () => {
+      if (body._jxAnim === anim) body._jxAnim = null;
       anim.cancel();
-      if (opening) {
-        d.open = true;
-        body.style.height = '';
-      } else {
-        d.open = false;
-        body.style.height = '';
-      }
+      d.open = opening;
+      body.style.height = '';
     };
   }
 
@@ -1251,7 +1291,77 @@ By Jv3xz0
   }
 
   function sheetDefaults(c) {
-    return Object.assign({ tweaks: false, dnd: false, profile: 'balanced', thermal: false, downscale: 0, refresh: 0 }, c);
+    return Object.assign({ tweaks: false, dnd: false, profile: 'performance', thermal: false, downscale: 0, refresh: 0 }, c);
+  }
+
+  async function loadSpoof() {
+    try {
+      const r = await exec('cd ' + dataDir + ' && [ "$(cat .zygisk)" = "$(cat /proc/sys/kernel/random/boot_id)" ] && echo zygisk; [ -f boxloot ] && echo boxloot; grep -H . spoof/* 2>/dev/null');
+      const lines = r.stdout.split('\n');
+      state.zygisk = lines.indexOf('zygisk') >= 0;
+      state.boxloot = lines.indexOf('boxloot') >= 0;
+      state.spoof = {};
+      lines.forEach((l) => {
+        const m = /^spoof\/([^:]+):(.+)$/.exec(l);
+        if (m) state.spoof[m[1]] = m[2].split('|')[2];
+      });
+    } catch (e) {
+      state.zygisk = false;
+    }
+    drawSheet();
+  }
+
+  async function saveSpoof(pkg, model) {
+    if (!pkgPattern.test(pkg)) return;
+    const d = spoofDevices.find((x) => x[3] === model);
+    const file = dataDir + '/spoof/' + pkg;
+    try {
+      const r = await exec(d ? 'mkdir -p ' + dataDir + "/spoof && printf %s '" + d.slice(1).join('|') + "' > " + file : 'rm -f ' + file);
+      if (r.errno) throw new Error(r.stderr);
+    } catch (e) {
+      toast('Could not save spoof device');
+    }
+    loadSpoof();
+  }
+
+  function spoofBlock(pkg) {
+    const model = state.spoof[pkg] || '';
+    const row = toggleRow('spoof', 'Spoof Device', state.zygisk ? 'Zygisk required. Applies at next launch' : 'Zygisk required, not found', !!model, !state.zygisk && !model, true, false);
+    if (!model) return row;
+    const cur = spoofDevices.find((d) => d[3] === model);
+    const open = !!state.spoofOpen && state.zygisk;
+    const head = '<button type="button" class="sheetRow spoofHead" data-act="spoofList" data-key="spoofDevice" aria-expanded="' + open + '"' + (state.zygisk ? '' : ' disabled') + '><span>Device</span><b>' + esc(cur ? cur[0] : model) + '</b>' + chevron + '</button>';
+    if (!open) return row + head;
+    const q = String(state.spoofQuery || '').trim().toLowerCase();
+    let hits = 0;
+    const options = spoofDevices.map((d) => {
+      const terms = (d[0] + ' ' + d[1] + ' ' + d[2] + ' ' + d[3]).toLowerCase();
+      const hit = !q || terms.indexOf(q) >= 0;
+      if (hit) hits++;
+      return '<button type="button" role="radio" data-act="spoofPick" data-model="' + esc(d[3]) + '" data-search="' + esc(terms) + '" aria-checked="' + (d[3] === model) + '"' + (hit ? '' : ' hidden') + '>' + esc(d[0]) + '</button>';
+    }).join('');
+    const panel = '<div class="spoofPanel" data-key="spoofPanel">' +
+      '<label class="spoofSearch">' + icon('search') +
+      '<input type="search" class="spoofSearchInput" data-key="spoofSearch" placeholder="Search devices" aria-label="Search spoof devices" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(state.spoofQuery || '') + '">' +
+      '</label>' +
+      '<div class="spoofList" data-key="spoofList" role="radiogroup" aria-label="Spoofed device">' + options +
+      '<div class="spoofEmpty" role="status"' + (hits ? ' hidden' : '') + '>No devices match</div></div></div>';
+    return row + head + panel;
+  }
+
+  async function saveBoxloot(on) {
+    try {
+      const r = await exec((on ? 'touch ' : 'rm -f ') + dataDir + '/boxloot');
+      if (r.errno) throw new Error(r.stderr);
+    } catch (e) {
+      toast('Could not save Boxloot');
+    }
+    loadSpoof();
+  }
+
+  function boxlootBlock(pkg) {
+    if (pkg !== 'com.garena.game.codm') return '';
+    return toggleRow('boxloot', 'Enable Boxloot', state.zygisk ? 'Zygisk required. Applies at next launch' : 'Zygisk required, not found', state.boxloot, !state.zygisk && !state.boxloot, true, false);
   }
 
   function drawSheet() {
@@ -1276,12 +1386,15 @@ By Jv3xz0
       confirm = '<div class="confirm"><p>Disable thermal throttling?</p><p>This removes every temperature limit until the game exits. Overheating can damage the phone. Do not play while charging.</p>' +
         '<div class="confirmActions"><button type="button" class="pressable" data-act="thermalCancel">Cancel</button><button type="button" class="pressable" data-act="thermalConfirm">Disable</button></div></div>';
     }
-    const body = toggleRow('tweaks', 'Apply tweaks', '', cur.tweaks, false) +
-      toggleRow('dnd', 'Turn on DND', '', cur.dnd, false) +
-      toggleRow('thermal', 'Disable thermal throttling', thermalHint, cur.thermal, noThermal, true) + confirm +
-      '<div class="sheetBlock">' + downscaleBlock(pkg, cur, ds) + '</div>' +
+    const flash = state.toggleFlash && state.toggleFlash.pkg === pkg ? state.toggleFlash.act : '';
+    const body = toggleRow('tweaks', 'Apply tweaks', '', cur.tweaks, false, false, flash === 'tweaks') +
+      toggleRow('dnd', 'Turn on DND', '', cur.dnd, false, false, flash === 'dnd') +
+      toggleRow('thermal', 'Disable thermal throttling', thermalHint, cur.thermal, noThermal, true, flash === 'thermal') + confirm +
+      downscaleBlock(pkg, cur, ds, flash === 'downscale') +
       profileBlock(cur) +
-      refreshBlock(pkg, cur, rf);
+      refreshBlock(pkg, cur, rf) +
+      boxlootBlock(pkg) +
+      spoofBlock(pkg);
     const foot = '<button type="button" class="launchBtn pressable" data-act="launch" aria-label="Launch ' + esc(name) + '"><span>Launch ' + esc(name) + '</span></button>';
     patch($('sheetHeader'), header);
     patch($('sheetContent'), body);
@@ -1312,6 +1425,9 @@ By Jv3xz0
     state.frozenOrder = visibleApps(state.apps, state.cfg, state.appFilter, state.query).map((a) => a.pkg);
     state.sheetPkg = pkg;
     state.sheetConfirmThermal = false;
+    state.spoofOpen = false;
+    state.spoofQuery = '';
+    state.toggleFlash = null;
     state.sheetReturnFocus = document.activeElement;
     lockScroll();
     const root = $('sheetRoot');
@@ -1321,7 +1437,8 @@ By Jv3xz0
     $('sheetScrim').style.opacity = '';
     drawSheet();
     root.hidden = false;
-    void sheet.offsetHeight;
+    sheet.style.height = '';
+    sheet.style.height = sheet.offsetHeight + 'px';
     root.classList.add('open');
     document.querySelector('.tabs').setAttribute('aria-hidden', 'true');
     document.querySelector('.stage').setAttribute('aria-hidden', 'true');
@@ -1330,6 +1447,7 @@ By Jv3xz0
     }
     drawApps();
     sheet.focus();
+    loadSpoof();
   }
 
   function reorderAppsAnimated() {
@@ -1382,7 +1500,7 @@ By Jv3xz0
       }
     };
     if (reduceMotion) finish();
-    else setTimeout(finish, 250);
+    else setTimeout(finish, 240);
   }
 
   function updateRangeUi(input) {
@@ -1412,59 +1530,129 @@ By Jv3xz0
       if (target) target.classList.remove('pressed');
       target = null;
     };
-    document.addEventListener('pointerdown', (e) => {
-      if (reduceMotion || (e.pointerType === 'mouse' && e.button > 0)) return;
-      const host = e.target.closest && e.target.closest(pressSelector);
+    const start = (node, x, y, isMouse, button) => {
+      if (reduceMotion || (isMouse && button > 0)) return;
+      const host = node.closest && node.closest(pressSelector);
       if (!host || host.disabled) return;
       cancel();
       target = host;
-      startX = e.clientX;
-      startY = e.clientY;
+      startX = x;
+      startY = y;
       timer = setTimeout(() => {
         timer = null;
         if (target === host) host.classList.add('pressed');
       }, 40);
-    }, { passive: true });
-    document.addEventListener('pointermove', (e) => {
+    };
+    const move = (x, y) => {
       if (!target) return;
-      if (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8) cancel();
-    }, { passive: true });
-    document.addEventListener('pointerup', cancel, { passive: true });
-    document.addEventListener('pointercancel', cancel, { passive: true });
+      if (Math.abs(x - startX) > 8 || Math.abs(y - startY) > 8) cancel();
+    };
+    let lastTouch = 0;
+    if (window.PointerEvent) {
+      document.addEventListener('pointerdown', (e) => start(e.target, e.clientX, e.clientY, e.pointerType === 'mouse', e.button), { passive: true });
+      document.addEventListener('pointermove', (e) => move(e.clientX, e.clientY), { passive: true });
+      document.addEventListener('pointerup', cancel, { passive: true });
+      document.addEventListener('pointercancel', cancel, { passive: true });
+    } else {
+      if ('ontouchstart' in window) {
+        document.addEventListener('touchstart', (e) => { lastTouch = Date.now(); const t = e.touches[0]; if (t) start(e.target, t.clientX, t.clientY, false, 0); }, { passive: true });
+        document.addEventListener('touchmove', (e) => { lastTouch = Date.now(); const t = e.touches[0]; if (t) move(t.clientX, t.clientY); }, { passive: true });
+        document.addEventListener('touchend', (e) => { lastTouch = Date.now(); cancel(); }, { passive: true });
+        document.addEventListener('touchcancel', (e) => { lastTouch = Date.now(); cancel(); }, { passive: true });
+      }
+      document.addEventListener('mousedown', (e) => { if (Date.now() - lastTouch > 700) start(e.target, e.clientX, e.clientY, true, e.button); });
+      document.addEventListener('mousemove', (e) => { if (Date.now() - lastTouch > 700) move(e.clientX, e.clientY); });
+      document.addEventListener('mouseup', (e) => { if (Date.now() - lastTouch > 700) cancel(); });
+    }
     window.addEventListener('scroll', cancel, { passive: true });
   }
 
   function sheetDrag() {
-    const handle = $('sheetHandle');
     const sheet = $('sheet');
     const scrim = $('sheetScrim');
+    const body = $('sheetContent');
     let drag = null;
-    handle.addEventListener('pointerdown', (e) => {
-      if (!state.sheetPkg || (e.target.closest && e.target.closest('button'))) return;
-      drag = { id: e.pointerId, y: e.clientY, dy: 0, t: Date.now() };
-      sheet.classList.add('dragging');
-      if (handle.setPointerCapture) { try { handle.setPointerCapture(e.pointerId); } catch (err) {} }
-    });
-    handle.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      drag.dy = Math.max(0, e.clientY - drag.y);
-      sheet.style.transform = 'translateY(' + drag.dy + 'px)';
-      scrim.style.opacity = String(Math.max(0, 1 - drag.dy / Math.max(1, window.innerHeight)));
-    });
+    sheet.addEventListener('touchstart', (e) => {
+      if (!state.sheetPkg || e.touches.length > 1) return;
+      if (e.target.closest && e.target.closest('.spoofList')) return;
+      const t = e.touches[0];
+      const inBody = body.contains(e.target);
+      drag = {
+        x: t.clientX, y: t.clientY, dy: 0, speed: 0, time: e.timeStamp, on: false,
+        canDown: !inBody || body.scrollTop <= 0,
+        canUp: !inBody || body.scrollTop + body.clientHeight >= body.scrollHeight - 1
+      };
+    }, { passive: true });
+    sheet.addEventListener('touchmove', (e) => {
+      if (!drag) return;
+      const t = e.touches[0];
+      const dx = t.clientX - drag.x;
+      const dy = t.clientY - drag.y;
+      if (!drag.on) {
+        if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+        if (Math.abs(dx) > Math.abs(dy) || !(dy > 0 ? drag.canDown : drag.canUp)) { drag = null; return; }
+        drag.on = true;
+        sheet.classList.add('dragging');
+        scrim.style.transition = 'none';
+      }
+      if (e.cancelable) e.preventDefault();
+      drag.speed = (dy - drag.dy) / Math.max(1, e.timeStamp - drag.time);
+      drag.dy = dy;
+      drag.time = e.timeStamp;
+      const shift = dy > 0 ? dy : -60 * (1 - Math.exp(dy / 150));
+      sheet.style.transform = 'translateY(' + shift + 'px)';
+      scrim.style.opacity = String(Math.max(0, 1 - Math.max(0, dy) / window.innerHeight));
+    }, { passive: false });
     const end = (e) => {
-      if (!drag || (e && e.pointerId !== drag.id)) return;
       const d = drag;
       drag = null;
+      if (!d || !d.on) return;
       sheet.classList.remove('dragging');
-      if (d.dy > 110) {
+      scrim.style.transition = '';
+      const flick = d.dy > 30 && d.speed > 0.5 && e.timeStamp - d.time < 100;
+      if (e.type === 'touchend' && (d.dy > 110 || flick)) {
         closeSheet(false);
         return;
       }
       sheet.style.transform = '';
       scrim.style.opacity = '';
     };
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
+    sheet.addEventListener('touchend', end);
+    sheet.addEventListener('touchcancel', end);
+  }
+
+  function sliderTouch() {
+    const box = $('sheetContent');
+    let touch = null;
+    const set = (x) => {
+      const input = touch.input;
+      const r = input.getBoundingClientRect();
+      const min = Number(input.min);
+      const frac = Math.min(1, Math.max(0, (x - r.left - 8) / (r.width - 16)));
+      input.value = min + (Number(input.max) - min) * frac;
+      updateRangeUi(input);
+    };
+    box.addEventListener('touchstart', (e) => {
+      const slider = e.target.closest('.dsSlider');
+      const t = e.touches[0];
+      touch = slider ? { input: slider.querySelector('.dsRange'), x: t.clientX, y: t.clientY, axis: '' } : null;
+    }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      if (!touch) return;
+      const t = e.touches[0];
+      const dx = Math.abs(t.clientX - touch.x);
+      const dy = Math.abs(t.clientY - touch.y);
+      if (!touch.axis && (dx >= 4 || dy >= 4)) touch.axis = dx > dy ? 'x' : 'y';
+      if (touch.axis === 'x') set(t.clientX);
+    }, { passive: true });
+    box.addEventListener('touchend', (e) => {
+      if (touch && touch.axis !== 'y') {
+        set(e.changedTouches[0].clientX);
+        touch.input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      touch = null;
+    });
+    box.addEventListener('touchcancel', () => { touch = null; });
   }
 
   function trapFocus(e) {
@@ -1522,7 +1710,7 @@ By Jv3xz0
       state.logFilter = f;
       drawLogs();
     });
-    $('logRefresh').addEventListener('click', () => loadLogs(true));
+    $('logShare').addEventListener('click', shareLogs);
     $('logCopy').addEventListener('click', copyLog);
     let typing = 0;
     $('search').addEventListener('input', (e) => {
@@ -1541,9 +1729,6 @@ By Jv3xz0
     });
     $('appList').addEventListener('click', (e) => {
       if (e.target.closest('[data-retry-apps]')) {
-        clearTimeout(state.appsSkelTimer);
-        state.appsSkelTimer = null;
-        state.appsSkel = false;
         state.appsLoaded = false;
         state.appsError = false;
         state.appsHtml = '';
@@ -1557,11 +1742,6 @@ By Jv3xz0
       openSheet(row.dataset.pkg);
     });
     $('appList').addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
-    $('home').addEventListener('click', (e) => {
-      const cp = e.target.closest('[data-copy]');
-      if (!cp) return;
-      copyText(cp.getAttribute('data-copy'), cp.getAttribute('data-copy-label') + ' copied');
-    });
     $('sheetScrim').addEventListener('click', () => closeSheet(false));
     $('sheetRoot').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-act]');
@@ -1572,11 +1752,47 @@ By Jv3xz0
       const act = btn.dataset.act;
       if (act === 'close') { closeSheet(false); return; }
       if (act === 'launch') { launchApp(pkg, app ? appDisplayName(app) : pkg); return; }
+      if (act === 'spoof') { saveSpoof(pkg, state.spoof[pkg] ? '' : spoofDevices[0][3]); return; }
+      if (act === 'boxloot') { saveBoxloot(!state.boxloot); return; }
+      if (act === 'spoofList') {
+        const panel = $('sheetContent').querySelector('.spoofPanel');
+        const opening = !state.spoofOpen;
+        state.spoofQuery = '';
+        if (!opening && panel && !reduceMotion && panel.animate) {
+          state.spoofOpen = false;
+          btn.setAttribute('aria-expanded', 'false');
+          if (panel.getAnimations) panel.getAnimations().forEach((a) => a.cancel());
+          const h = panel.getBoundingClientRect().height;
+          const anim = panel.animate([{ height: h + 'px', opacity: 1 }, { height: '0px', opacity: 0 }], { duration: 220, easing: emphasized, fill: 'both' });
+          anim.onfinish = () => { anim.cancel(); if (!state.spoofOpen) drawSheet(); };
+          return;
+        }
+        state.spoofOpen = opening;
+        drawSheet();
+        if (opening) {
+          const next = $('sheetContent').querySelector('.spoofPanel');
+          if (next && !reduceMotion && next.animate) {
+            const h = next.scrollHeight;
+            const anim = next.animate([{ height: '0px', opacity: 0 }, { height: h + 'px', opacity: 1 }], { duration: 280, easing: emphasized, fill: 'both' });
+            anim.onfinish = () => { anim.cancel(); next.style.height = ''; };
+          }
+        }
+        return;
+      }
+      if (act === 'spoofPick') {
+        state.spoofOpen = false;
+        state.spoofQuery = '';
+        state.spoof[pkg] = btn.dataset.model;
+        drawSheet();
+        saveSpoof(pkg, btn.dataset.model);
+        return;
+      }
       const cur = sheetDefaults(state.cfg[pkg]);
-      if (act === 'thermalCancel') { state.sheetConfirmThermal = false; drawSheet(); return; }
+      if (act === 'thermalCancel') { state.sheetConfirmThermal = false; state.toggleFlash = null; drawSheet(); return; }
       if (act === 'thermalConfirm') {
         cur.thermal = true;
         state.sheetConfirmThermal = false;
+        state.toggleFlash = { pkg: pkg, act: 'thermal' };
         state.cfg[pkg] = cur;
         drawSheet();
         saveGame(pkg, cur);
@@ -1591,6 +1807,12 @@ By Jv3xz0
         if (cur.downscale) cur.downscale = 0;
         else cur.downscale = dsLimits(dsInfo()).max;
       } else if (act === 'profile') {
+        if (!cur.tweaks) {
+          clearTimeout(warnTimer);
+          warnTimer = setTimeout(() => { warnTimer = 0; drawSheet(); }, 2000);
+          drawSheet();
+          return;
+        }
         const p = btn.dataset.profile;
         if (profiles.indexOf(p) < 0) return;
         const seg = btn.closest('.seg');
@@ -1607,12 +1829,35 @@ By Jv3xz0
         return;
       }
       state.cfg[pkg] = cur;
+      if (act === 'tweaks' || act === 'dnd' || act === 'thermal' || act === 'downscale') {
+        state.toggleFlash = { pkg: pkg, act: act };
+        const oldRow = $('sheetContent').querySelector('[data-act="' + act + '"]');
+        if (oldRow) {
+          oldRow.classList.remove('toggled');
+          void oldRow.offsetWidth;
+        }
+      }
       drawSheet();
       saveGame(pkg, cur);
     });
     $('sheetContent').addEventListener('input', (e) => {
-      if (!e.target.classList.contains('dsRange')) return;
-      updateRangeUi(e.target);
+      if (e.target.classList.contains('dsRange')) { updateRangeUi(e.target); return; }
+      if (!e.target.classList.contains('spoofSearchInput')) return;
+      const panel = e.target.closest('.spoofPanel');
+      if (!panel) return;
+      state.spoofQuery = e.target.value;
+      const q = state.spoofQuery.trim().toLowerCase();
+      const buttons = panel.querySelectorAll('.spoofList button');
+      let shown = 0;
+      for (let i = 0; i < buttons.length; i++) {
+        const hit = !q || buttons[i].dataset.search.indexOf(q) >= 0;
+        buttons[i].hidden = !hit;
+        if (hit) shown++;
+      }
+      const empty = panel.querySelector('.spoofEmpty');
+      if (empty) empty.hidden = shown > 0;
+      const list = panel.querySelector('.spoofList');
+      if (list) list.scrollTop = 0;
     });
     $('sheetContent').addEventListener('change', (e) => {
       if (!e.target.classList.contains('dsRange')) return;
@@ -1629,6 +1874,7 @@ By Jv3xz0
     $('sheetContent').addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
     pressEffects();
     sheetDrag();
+    sliderTouch();
     document.addEventListener('keydown', trapFocus);
     window.addEventListener('popstate', () => { if (state.sheetPkg) closeSheet(true); });
     window.addEventListener('scroll', () => {
@@ -1637,6 +1883,7 @@ By Jv3xz0
     }, { passive: true });
     if (!hostAvailable()) { state.homeLoaded = true; state.statusLoaded = true; }
     drawHome();
+    sampleFps();
     Promise.all([
       hostAvailable() ? refreshStatus() : Promise.resolve(),
       loadInfo('device'),
@@ -1644,15 +1891,13 @@ By Jv3xz0
       loadModuleVersion()
     ]).then(() => {
       state.homeLoaded = true;
-      clearTimeout(state.homeSkelTimer);
-      state.homeSkelTimer = null;
-      state.homeSkel = false;
       drawHome();
     });
     setInterval(() => {
       if (document.hidden) return;
       state.tick++;
       if (state.tab === 'home') {
+        sampleFps();
         refreshStatus();
         if (state.tick % 5 === 0) loadInfo('live');
       } else if (state.tab === 'games' && state.tick % 2 === 0) refreshStatus();
